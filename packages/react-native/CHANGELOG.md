@@ -4,10 +4,21 @@ All notable changes to this package are documented here.
 
 Entries before 0.2.5 were reconstructed from git history after the fact and may be incomplete.
 
-## Unreleased
+## 0.3.0-beta.0
 
 ### Added
 
+- Android AppFunctions (Android 16+). Set `android.appFunctions` in the codegen config and
+  `android.appFunction` on an intent to let Gemini and other on-device agents call it directly.
+  Codegen emits the Kotlin AppFunctions, the runtime adds `setAppFunctionEnabled`, and the Expo
+  plugin adds KSP, the dependencies and `compileSdk 37` during prebuild. Needs React Native 0.88+.
+- Runtime entity catalogs: an entity with `catalog: "runtime"` takes its values from JavaScript
+  through `setEntities` / `getEntities` instead of the inventory baked in at codegen. Works on iOS
+  and Android.
+- Spotlight indexing (iOS 18+) for runtime entities via `spotlight: { openIntent }`, with
+  `reindexEntities` to force a rebuild. The open intent is generated as an `OpenIntent`.
+- `useOnscreenEntity` (iOS 18.2+) and `useAppEntityTag` (iOS 18.4+) tell Siri and Apple
+  Intelligence which entity the screen or a view is showing.
 - Localization now reaches the generated native artifacts. Locale maps were already accepted on
   intent `title` / `description`, parameter `title` / `prompt` / `requestValueDialog`, entity
   `title`, `ios.appIntent.response.dialog`, and `phrases`, but every locale other than the default
@@ -42,6 +53,9 @@ Entries before 0.2.5 were reconstructed from git history after the fact and may 
 
 ### Fixed
 
+- Every intent run is now delivered once and acknowledged only after it is handled, on both
+  platforms. iOS keeps `app-intents` links out of React Native `Linking`, so handlers no longer see
+  the same run twice.
 - Regenerated the bare example app's checked-in `AppShortcuts.swift`, which was stale relative to
   the parameter-summary and JSON-payload changes that shipped in earlier releases.
 
