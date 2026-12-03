@@ -930,14 +930,15 @@ export function ensureAndroidAppFunctionsManifest(
     }
   }
 
-  const selfClosing = /<application\b([^>]*?)\s*\/>/.exec(masked());
+  const selfClosing = /<application\b[^>]*>/.exec(masked());
 
-  if (selfClosing) {
+  if (selfClosing?.[0].endsWith("/>")) {
     const lineStart = updated.lastIndexOf("\n", selfClosing.index) + 1;
     const indent = /^[ \t]*/.exec(updated.slice(lineStart))?.[0] ?? "";
-    const attributes = updated.slice(selfClosing.index, selfClosing.index + selfClosing[0].length);
+    const tagEnd = selfClosing.index + selfClosing[0].length;
+    const attributes = updated.slice(selfClosing.index, tagEnd - 2).trimEnd();
 
-    updated = `${updated.slice(0, selfClosing.index)}${attributes.replace(/\s*\/>$/, ">")}\n${indent}</application>${updated.slice(selfClosing.index + selfClosing[0].length)}`;
+    updated = `${updated.slice(0, selfClosing.index)}${attributes}>\n${indent}</application>${updated.slice(tagEnd)}`;
   }
 
   const open = /<application\b[^>]*>/.exec(masked());

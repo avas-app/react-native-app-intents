@@ -541,3 +541,11 @@ test("manifest edit stays fast on many unclosed XML comments", () => {
   ensureAndroidAppFunctionsManifest(manifest, appFunctionsConfig({}));
   assert.ok(Date.now() - started < 1000);
 });
+
+test("manifest edit stays fast on a long self-closing application tag", () => {
+  const manifest = `<manifest><application${" ".repeat(50_000)}x`;
+  const started = Date.now();
+
+  ensureAndroidAppFunctionsManifest(manifest, appFunctionsConfig({}));
+  assert.ok(Date.now() - started < 1000);
+});
