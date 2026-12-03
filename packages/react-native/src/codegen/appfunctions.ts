@@ -891,7 +891,23 @@ export function renderAndroidAppFunctionsAppMetadata(config: AppIntentsConfig): 
 
 // Same-length mask, so indexes found in it apply to the original text.
 function maskXmlComments(xml: string): string {
-  return xml.replace(/<!--[\s\S]*?-->/g, (comment) => " ".repeat(comment.length));
+  let masked = "";
+  let from = 0;
+
+  while (from < xml.length) {
+    const start = xml.indexOf("<!--", from);
+
+    if (start === -1) {
+      break;
+    }
+
+    const close = xml.indexOf("-->", start + 4);
+    const end = close === -1 ? xml.length : close + 3;
+    masked += xml.slice(from, start) + " ".repeat(end - start);
+    from = end;
+  }
+
+  return masked + xml.slice(from);
 }
 
 export function ensureAndroidAppFunctionsManifest(

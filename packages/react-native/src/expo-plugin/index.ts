@@ -613,15 +613,22 @@ export function applyAppFunctionsProjectGradle(source: string): string {
   }
 
   const classpath = `        classpath("com.google.devtools.ksp:com.google.devtools.ksp.gradle.plugin:${APP_FUNCTIONS_KSP_VERSION}")`;
-  const match = /buildscript\s*\{[\s\S]*?dependencies\s*\{[^\n]*\n/.exec(source);
+  const buildscript = /buildscript\s*\{/.exec(source);
+  const afterBuildscript = buildscript ? buildscript.index + buildscript[0].length : -1;
+  const dependencies = buildscript
+    ? /dependencies\s*\{/.exec(source.slice(afterBuildscript))
+    : null;
+  const lineEnd = dependencies
+    ? source.indexOf("\n", afterBuildscript + dependencies.index + dependencies[0].length)
+    : -1;
 
-  if (!match) {
+  if (lineEnd === -1) {
     throw new Error(
       "react-native-app-intents could not find buildscript dependencies in android/build.gradle to add the KSP plugin.",
     );
   }
 
-  const end = match.index + match[0].length;
+  const end = lineEnd + 1;
   return `${source.slice(0, end)}${classpath}\n${source.slice(end)}`;
 }
 
@@ -629,7 +636,23 @@ const KSP_APPLY_PATTERN = /^\s*apply\s+plugin\s*:\s*["']com\.google\.devtools\.k
 const KSP_ID_PATTERN = /\bid\s*\(?\s*["']com\.google\.devtools\.ksp["']\s*\)?/;
 
 function stripGradleComments(source: string): string {
-  return source.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  let withoutBlocks = "";
+  let from = 0;
+
+  while (from < source.length) {
+    const start = source.indexOf("/*", from);
+
+    if (start === -1) {
+      break;
+    }
+
+    const close = source.indexOf("*/", start + 2);
+    withoutBlocks += `${source.slice(from, start)} `;
+    from = close === -1 ? source.length : close + 2;
+  }
+
+  withoutBlocks += source.slice(from);
+  return withoutBlocks.replace(/(^|[^:])\/\/[^\n]*/g, "$1");
 }
 
 function hasKspPlugin(source: string): boolean {
@@ -654,15 +677,16 @@ export function applyAppFunctionsAppGradle(source: string): string {
   }
 
   if (!patched.includes("androidx.appfunctions:appfunctions:")) {
-    const match = /^dependencies\s*\{[^\n]*\n/m.exec(patched);
+    const match = /^dependencies\s*\{/m.exec(patched);
+    const lineEnd = match ? patched.indexOf("\n", match.index + match[0].length) : -1;
 
-    if (!match) {
+    if (lineEnd === -1) {
       throw new Error(
         "react-native-app-intents could not find the dependencies block in android/app/build.gradle.",
       );
     }
 
-    const end = match.index + match[0].length;
+    const end = lineEnd + 1;
     patched = `${patched.slice(0, end)}    implementation("androidx.appfunctions:appfunctions:${APP_FUNCTIONS_VERSION}")\n    ksp("androidx.appfunctions:appfunctions-compiler:${APP_FUNCTIONS_VERSION}")\n${patched.slice(end)}`;
   }
 
@@ -670,7 +694,7 @@ export function applyAppFunctionsAppGradle(source: string): string {
 }
 
 export function isReactNativeBelowAppFunctionsMinimum(version: string | undefined): boolean {
-  const match = version ? /(\d+)\.(\d+)/.exec(version) : null;
+  const match = version ? /^\D*(\d+)\.(\d+)/.exec(version) : null;
 
   if (!match) {
     return false;

@@ -440,6 +440,24 @@ test("AppFunctions Gradle helpers add KSP and deps once", async () => {
   assert.equal(isReactNativeBelowAppFunctionsMinimum("0.85.3"), true);
   assert.equal(isReactNativeBelowAppFunctionsMinimum("0.88.1"), false);
   assert.equal(isReactNativeBelowAppFunctionsMinimum(undefined), false);
+  assert.equal(isReactNativeBelowAppFunctionsMinimum("^0.85.3"), true);
+});
+
+test("AppFunctions Gradle edits stay fast on pathological input", async () => {
+  const {
+    applyAppFunctionsAppGradle,
+    applyAppFunctionsProjectGradle,
+    isReactNativeBelowAppFunctionsMinimum: belowMinimum,
+  } = await import("../src/expo-plugin/index.js");
+  const started = Date.now();
+
+  assert.throws(() => applyAppFunctionsProjectGradle("buildscript{{".repeat(50_000)));
+  assert.throws(() =>
+    applyAppFunctionsProjectGradle(`buildscript{{${"dependencies{{".repeat(50_000)}`),
+  );
+  assert.throws(() => applyAppFunctionsAppGradle("a/*".repeat(50_000)));
+  assert.equal(belowMinimum("9".repeat(50_000)), false);
+  assert.ok(Date.now() - started < 1000);
 });
 
 test("AppFunctions app Gradle detects the KSP plugin by an apply line, not a comment", async () => {

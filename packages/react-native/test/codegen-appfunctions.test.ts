@@ -533,3 +533,11 @@ test("resolveExpoCodegenConfig keeps android.appFunctions for the Expo plugin", 
   assert.equal(resolved.android?.appFunctions?.output, appFunctionsOutput);
   assert.equal(resolved.android?.appFunctions?.appMetadata?.instructions, "Order tracking.");
 });
+
+test("manifest edit stays fast on many unclosed XML comments", () => {
+  const manifest = `<manifest><application>${"<!--".repeat(50_000)}</application></manifest>`;
+  const started = Date.now();
+
+  ensureAndroidAppFunctionsManifest(manifest, appFunctionsConfig({}));
+  assert.ok(Date.now() - started < 1000);
+});
