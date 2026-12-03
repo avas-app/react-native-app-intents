@@ -1812,7 +1812,7 @@ PODS:
     - React-perflogger (= 0.88.1)
     - React-utils (= 0.88.1)
     - ReactNativeDependencies
-  - ReactNativeAppIntents (0.2.7):
+  - ReactNativeAppIntents (0.3.0-beta.0):
     - React-Core
   - ReactNativeDependencies (0.88.1)
   - SocketRocket (0.7.1):
@@ -2175,7 +2175,7 @@ SPEC CHECKSUMS:
   ReactAppDependencyProvider: 2dbb2d65f3a487b8a69449f5b1b12b44656d2204
   ReactCodegen: 364b1f8cec8a1775e238724dbdacacc1f4ba89ec
   ReactCommon: b63ce798b898ed77c6cfdeb80b18080161f52ed5
-  ReactNativeAppIntents: d9fb5303e541bf9ddc24cbb701c84cb1582a1403
+  ReactNativeAppIntents: 812179ebddd5fe26994cc3b00745dfc50b7110a0
   ReactNativeDependencies: a5164c3ebbe90d992022b5d9cbabbf770a6d7d05
   SocketRocket: 37aec555668fb852ec12e3c0de59a86ca58f0871
   Yoga: d1c536142c5ff8ec8cd856ab2a7c227a1d875c8e
