@@ -135,6 +135,16 @@ function getDefaultLinking(providedNativeModule?: AppIntentsNativeModule): Linki
 
   const stripInvocationId = (url: string): string =>
     url.replace(/([?&])invocationId=[^&#]*&?/, "$1").replace(/[?&]$/, "");
+  // iOS re-encodes the query when it appends the id (%3A comes back as ":"), so compare decoded urls.
+  const copyKey = (url: string): string => {
+    const stripped = stripInvocationId(url);
+
+    try {
+      return decodeURIComponent(stripped);
+    } catch {
+      return stripped;
+    }
+  };
   // Native stores a recorded url before React forwards it to Linking, so a matching pending run means this Linking url is a copy.
   // Native may already have delivered and acked the run, so also remember what it delivered.
   const recentNativeUrls = new Map<string, number>();
@@ -148,14 +158,15 @@ function getDefaultLinking(providedNativeModule?: AppIntentsNativeModule): Linki
       }
     }
 
-    recentNativeUrls.set(stripInvocationId(url), now);
+    recentNativeUrls.set(copyKey(url), now);
   };
   const hasNativeCopy = async (url: string): Promise<boolean> => {
     if (!nativeOwnsIntents || !isIntentHostUrl(url) || url.includes("invocationId=")) {
       return false;
     }
 
-    const seenAt = recentNativeUrls.get(url);
+    const key = copyKey(url);
+    const seenAt = recentNativeUrls.get(key);
 
     if (seenAt !== undefined && Date.now() - seenAt <= NATIVE_COPY_WINDOW_MS) {
       return true;
@@ -164,7 +175,7 @@ function getDefaultLinking(providedNativeModule?: AppIntentsNativeModule): Linki
     try {
       const pending = (await nativeModule?.getPendingIntentURLs?.()) ?? [];
 
-      return pending.some((nativeUrl) => stripInvocationId(nativeUrl) === url);
+      return pending.some((nativeUrl) => copyKey(nativeUrl) === key);
     } catch {
       return false;
     }

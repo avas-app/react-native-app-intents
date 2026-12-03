@@ -324,3 +324,39 @@ test("default linking: on iOS a cold-start url recorded natively and also in Lin
   assert.equal(first?.url, withId(base, "rec2"));
   assert.deepEqual(urls, []);
 });
+
+// iOS NSURLComponents re-encodes the query when native appends the id, e.g. %3A comes back as ":".
+const encoded = `example://app-intents/ping?payload=%7B%22a%22%3A%221%22%7D`;
+const reencoded = `example://app-intents/ping?payload=%7B%22a%22:%221%22%7D`;
+
+test("default linking: on iOS a re-encoded native copy still dedupes the warm Linking url", async () => {
+  rn.os = "ios";
+  rn.native = createNative([withId(reencoded, "rec3")]);
+  rn.linkingInitialUrl = null;
+  const runtime = createAppIntentsRuntime({ scheme: "example", intents: [pingIntent] as const });
+  const urls: string[] = [];
+  runtime.onAnyIntent((event) => {
+    urls.push(event.url);
+  });
+  await settle();
+  rn.linkingListeners.forEach((listener) => listener({ url: encoded }));
+  await settle();
+
+  assert.deepEqual(urls, [withId(reencoded, "rec3")]);
+});
+
+test("default linking: on iOS a re-encoded native copy still dedupes the cold-start Linking url", async () => {
+  rn.os = "ios";
+  rn.native = createNative([withId(reencoded, "rec4")]);
+  rn.linkingInitialUrl = encoded;
+  const runtime = createAppIntentsRuntime({ scheme: "example", intents: [pingIntent] as const });
+  const urls: string[] = [];
+  runtime.onAnyIntent((event) => {
+    urls.push(event.url);
+  });
+  const first = await runtime.getInitialIntent();
+  await settle();
+
+  assert.equal(first?.url, withId(reencoded, "rec4"));
+  assert.deepEqual(urls, []);
+});
