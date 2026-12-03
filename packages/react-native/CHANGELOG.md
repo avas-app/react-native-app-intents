@@ -45,6 +45,14 @@ Entries before 0.2.5 were reconstructed from git history after the fact and may 
 - Regenerated the bare example app's checked-in `AppShortcuts.swift`, which was stale relative to
   the parameter-summary and JSON-payload changes that shipped in earlier releases.
 
+## 0.2.7
+
+### Fixed
+
+- Android builds no longer fail on Android Gradle Plugin 9, which registers the `kotlin` extension
+  itself. The library now applies `kotlin-android` only when that extension is missing, so AGP 8
+  builds are unchanged.
+
 ## 0.2.6
 
 ### Fixed
