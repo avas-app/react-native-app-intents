@@ -482,3 +482,66 @@ test("codegen explains why no intents were discovered", async () => {
     await rm(cwd, { force: true, recursive: true });
   }
 });
+
+test("translated phrases on a spotlight open intent key on the renamed target parameter", async () => {
+  const repoRoot = resolve(import.meta.dirname, "../../..");
+  const cwd = await mkdtemp(join(repoRoot, ".tmp-l10n-open-"));
+  const source = [
+    'import { defineEntity, defineIntent, p } from "@avasapp/react-native-app-intents";',
+    "",
+    "export const order = defineEntity({",
+    '  id: "order",',
+    '  title: { en: "Order", fr: "Commande" },',
+    '  catalog: "runtime",',
+    '  inventory: [{ orderNumber: "1" }],',
+    "  schema: p.object({ orderNumber: p.string() }),",
+    "  identifier: (o) => o.orderNumber,",
+    "  displayRepresentation: (o) => ({ title: `Order ${o.orderNumber}` }),",
+    '  spotlight: { openIntent: "openOrder" },',
+    "});",
+    "",
+    "export const openOrder = defineIntent({",
+    '  id: "openOrder",',
+    '  title: { en: "Open Order", fr: "Ouvrir la commande" },',
+    "  phrases: {",
+    '    en: ["Open ${order} in ${.applicationName}"],',
+    '    fr: ["Ouvrir ${order} dans ${.applicationName}"],',
+    "  },",
+    '  params: { order: p.entity(order, { default: { orderNumber: "1" } }) },',
+    "  surfaces: { appShortcut: true },",
+    "});",
+    "",
+  ].join("\n");
+
+  try {
+    await mkdir(join(cwd, "src"), { recursive: true });
+    await writeFile(join(cwd, "src/orders.intents.ts"), source, "utf8");
+    await generateAppIntents(
+      defineAppIntentsConfig({
+        intents: ["src/**/*.intents.ts"],
+        scheme: "example",
+        ios: { output: "ios/AppIntents/GeneratedAppIntents.swift" },
+      }),
+      { cwd },
+    );
+
+    const swift = await readFile(join(cwd, "ios/AppIntents/GeneratedAppIntents.swift"), "utf8");
+    const frenchPhrases = await readFile(
+      join(cwd, "ios/AppIntents/fr.lproj/AppShortcuts.strings"),
+      "utf8",
+    );
+    const frenchStrings = await readFile(
+      join(cwd, "ios/AppIntents/fr.lproj/AppIntents.strings"),
+      "utf8",
+    );
+
+    assert.match(swift, /"Open \\\(\\\.\$target\) in \\\(\.applicationName\)"/);
+    assert.match(
+      frenchPhrases,
+      /"Open \$\{target\} in \$\{applicationName\}" = "Ouvrir \$\{target\} dans \$\{applicationName\}";/,
+    );
+    assert.match(frenchStrings, /"entity\.order\.title" = "Commande";/);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
