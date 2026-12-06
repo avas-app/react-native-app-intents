@@ -14,6 +14,7 @@ import {
   resolveExpoCodegenConfig,
   withAppIntents,
 } from "../src/expo-plugin/index.js";
+import { loadEvalConfig } from "../src/expo-plugin/eval-config.js";
 
 test("withAppIntents appends a plugin tuple", () => {
   const config = withAppIntents(
@@ -278,6 +279,41 @@ test("expo plugin supports configPath with inline overrides", async () => {
   } finally {
     await rm(cwd, { force: true, recursive: true });
   }
+});
+
+for (const packageName of ["@expo/config", "@expo/config-58"]) {
+  test(`loadEvalConfig evaluates a TypeScript config with ${packageName}`, async () => {
+    const repoRoot = resolve(import.meta.dirname, "../../..");
+    const cwd = await mkdtemp(join(repoRoot, ".tmp-expo-eval-config-"));
+
+    try {
+      const configFile = join(cwd, "app-intents.config.ts");
+      await writeFile(
+        configFile,
+        'export default ({ config }: { config: object }) => ({ ...config, scheme: "evaluated" });\n',
+        "utf8",
+      );
+
+      const evalConfig = loadEvalConfig(packageName);
+      const { config } = evalConfig(configFile, {
+        projectRoot: cwd,
+        staticConfigPath: null,
+        packageJsonPath: null,
+        config: { name: "example-app" },
+      });
+
+      assert.deepEqual(config, { name: "example-app", scheme: "evaluated" });
+    } finally {
+      await rm(cwd, { force: true, recursive: true });
+    }
+  });
+}
+
+test("loadEvalConfig names the missing package", () => {
+  assert.throws(
+    () => loadEvalConfig("@expo/config-missing"),
+    /needs @expo\/config-missing\. Install expo/,
+  );
 });
 
 test("expo plugin preserves configured native output paths", () => {

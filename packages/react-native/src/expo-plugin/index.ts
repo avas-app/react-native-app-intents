@@ -2,7 +2,6 @@ import { access, readFile, readdir, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import type { ConfigContext } from "@expo/config";
-import { evalConfig } from "@expo/config/build/evalConfig.js";
 import * as ExpoConfigPlugins from "@expo/config-plugins";
 import type { ConfigPlugin } from "@expo/config-plugins";
 import type { InfoPlist } from "@expo/config-plugins/build/ios/IosConfig.types";
@@ -12,6 +11,7 @@ import {
   type AppIntentsConfig,
   type AppIntentsConfigInput,
 } from "../codegen/index.js";
+import { loadEvalConfig } from "./eval-config.js";
 
 const {
   IOSConfig,
@@ -174,7 +174,7 @@ function loadConfigInput(projectRoot: string, configFilePath: string): AppIntent
     packageJsonPath: null,
     config: {},
   };
-  const { config } = evalConfig(configFilePath, context);
+  const { config } = loadEvalConfig()(configFilePath, context);
 
   if (!isConfigInput(config)) {
     throw new Error(`Invalid react-native-app-intents config at ${configFilePath}.`);
