@@ -1,13 +1,18 @@
 package com.reactnativeappintents
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.util.Log
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -17,12 +22,27 @@ import com.facebook.react.bridge.ReadableMap
 import java.lang.ref.WeakReference
 import java.security.MessageDigest
 import java.util.ArrayDeque
+import java.util.UUID
 
 class ReactNativeAppIntentsModule(
   reactContext: ReactApplicationContext,
 ) : ReactContextBaseJavaModule(reactContext) {
+  private val activityEventListener = object : BaseActivityEventListener() {
+    override fun onNewIntent(intent: Intent) {
+      handleIntent(intent)
+    }
+  }
+
   init {
     reactContextRef = WeakReference(reactContext)
+    reactContext.addActivityEventListener(activityEventListener)
+    recordLaunchIntent()
+  }
+
+  // Covers apps whose MainActivity never calls handleIntent (e.g. Expo).
+  private fun recordLaunchIntent() {
+    val activity: Activity = reactApplicationContext.currentActivity ?: return
+    recordIntent(activity.intent, false)
   }
 
   override fun getName(): String = NAME
@@ -94,9 +114,88 @@ class ReactNativeAppIntentsModule(
 
   @ReactMethod
   fun getInitialIntentURL(promise: Promise) {
-    val currentUrl = if (pendingUrls.isEmpty()) null else pendingUrls.removeFirst()
-    promise.resolve(currentUrl)
+    recordLaunchIntent()
+    promise.resolve(synchronized(pendingUrls) { pendingUrls.firstOrNull() })
   }
+
+  @ReactMethod
+  fun getPendingIntentURLs(promise: Promise) {
+    recordLaunchIntent()
+    val urls = synchronized(pendingUrls) { pendingUrls.toList() }
+    val result = com.facebook.react.bridge.Arguments.createArray()
+    urls.forEach { result.pushString(it) }
+    promise.resolve(result)
+  }
+
+  @ReactMethod
+  fun acknowledgeIntent(invocationId: String, promise: Promise) {
+    synchronized(pendingUrls) {
+      pendingUrls.removeAll { Uri.parse(it).getQueryParameter(INVOCATION_ID_PARAM) == invocationId }
+    }
+    promise.resolve(null)
+  }
+
+  @ReactMethod
+  fun setEntityCatalog(entityId: String, json: String, promise: Promise) {
+    preferences.edit().putString(catalogKey(entityId), json).apply()
+    promise.resolve(null)
+  }
+
+  @ReactMethod
+  fun getEntityCatalog(entityId: String, promise: Promise) {
+    promise.resolve(preferences.getString(catalogKey(entityId), null))
+  }
+
+  @ReactMethod
+  fun setAppFunctionEnabled(intentId: String, enabled: Boolean, promise: Promise) {
+    if (Build.VERSION.SDK_INT < 36) {
+      promise.resolve(null)
+      return
+    }
+
+    try {
+      val bridge = findAppFunctionsBridge()
+      if (bridge == null) {
+        Log.w(TAG, "AppFunctions bridge not found; setAppFunctionEnabled($intentId) did nothing.")
+        promise.resolve(null)
+        return
+      }
+      val method = bridge.getMethod(
+        "setEnabled",
+        Context::class.java,
+        String::class.java,
+        Boolean::class.javaPrimitiveType,
+      )
+      method.invoke(null, reactApplicationContext, intentId, enabled)
+      promise.resolve(null)
+    } catch (error: Exception) {
+      promise.reject("set_app_function_enabled_failed", "Failed to update the AppFunction.", error)
+    }
+  }
+
+  // Codegen writes the bridge class into app meta-data; the runtime package name differs under flavors or applicationIdSuffix.
+  private fun findAppFunctionsBridge(): Class<*>? {
+    val context = reactApplicationContext
+    val className = try {
+      context.packageManager
+        .getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
+        .metaData
+        ?.getString(APP_FUNCTIONS_BRIDGE_META_DATA)
+    } catch (_: Exception) {
+      null
+    }
+
+    for (candidate in listOfNotNull(className, "${context.packageName}.appfunctions.ReactNativeAppIntentsAppFunctionsBridge")) {
+      try {
+        return Class.forName(candidate)
+      } catch (_: ClassNotFoundException) {
+      }
+    }
+
+    return null
+  }
+
+  private fun catalogKey(entityId: String) = "$CATALOG_KEY_PREFIX$entityId"
 
   @ReactMethod
   fun updateDynamicShortcuts(shortcuts: ReadableArray, promise: Promise) {
@@ -277,27 +376,65 @@ class ReactNativeAppIntentsModule(
     private const val DONATION_SHORTCUT_PREFIX = "react-native-app-intents-donation"
     private const val DONATION_SHORTCUT_IDS_KEY = "donationShortcutIds"
     private const val DYNAMIC_SHORTCUT_IDS_KEY = "dynamicShortcutIds"
+    private const val CATALOG_KEY_PREFIX = "ReactNativeAppIntentsEntityCatalog."
+    private const val APP_FUNCTIONS_BRIDGE_META_DATA = "com.reactnativeappintents.appfunctions.bridge"
+    private const val TAG = "ReactNativeAppIntents"
     private const val PREFERENCES_NAME = "ReactNativeAppIntents"
     private val ANDROID_SHORTCUT_ICON_PATTERN = Regex("^@(drawable|mipmap)/([A-Za-z0-9_]+)$")
+    private const val RECORDED_EXTRA = "com.reactnativeappintents.recorded"
+    private const val INVOCATION_ID_PARAM = "invocationId"
+    private const val MAX_PENDING_URLS = 100
     private val pendingUrls = ArrayDeque<String>()
     private var reactContextRef: WeakReference<ReactApplicationContext>? = null
 
     fun handleIntent(intent: Intent?) {
+      recordIntent(intent, true)
+    }
+
+    private fun recordIntent(intent: Intent?, emit: Boolean) {
       val uri = intent?.data ?: return
 
       if (uri.host != "app-intents") {
         return
       }
 
-      handleUrl(uri.toString())
+      // Each Intent is recorded once, whether via the listener, launch read or handleIntent.
+      synchronized(pendingUrls) {
+        if (intent.getBooleanExtra(RECORDED_EXTRA, false)) {
+          return
+        }
+        intent.putExtra(RECORDED_EXTRA, true)
+      }
+
+      handleUrl(uri.toString(), emit)
     }
 
-    private fun handleUrl(url: String?) {
-      if (url == null) {
+    private fun handleUrl(rawUrl: String?, emit: Boolean) {
+      if (rawUrl == null) {
         return
       }
 
-      pendingUrls.addLast(url)
+      val uri = Uri.parse(rawUrl)
+      val url = if (uri.getQueryParameter(INVOCATION_ID_PARAM) == null) {
+        uri.buildUpon()
+          .appendQueryParameter(INVOCATION_ID_PARAM, UUID.randomUUID().toString())
+          .build()
+          .toString()
+      } else {
+        rawUrl
+      }
+
+      synchronized(pendingUrls) {
+        pendingUrls.addLast(url)
+
+        while (pendingUrls.size > MAX_PENDING_URLS) {
+          pendingUrls.removeFirst()
+        }
+      }
+
+      if (!emit) {
+        return
+      }
 
       val reactContext = reactContextRef?.get() ?: return
       val payload = com.facebook.react.bridge.Arguments.createMap().apply {
