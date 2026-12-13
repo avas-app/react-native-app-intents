@@ -200,6 +200,15 @@ test("runtime + spotlight entities generate store-backed queries, IndexedEntity 
   assert.match(swift, /final class ReactNativeAppIntentsCatalogCache/);
   assert.match(swift, /withReactNativeAppIntentsTimeout\(seconds: 30\)/);
   assert.match(swift, /ReactNativeAppIntentsSyncState\.isCurrent\(generation\)/);
+  assert.match(swift, /stringArray\(forKey: rebuildKey\)/);
+  assert.match(
+    swift,
+    /catch \{\n\s+if !\(error is CancellationError\) \{ ReactNativeAppIntentsSyncState\.markNeedsRebuild\(\[id\]\) \}/,
+  );
+  assert.match(
+    swift,
+    /syncSpotlight\(rebuild: rebuild \|\| ReactNativeAppIntentsSyncState\.needsRebuild\(id\)[^\n]*\n\s+ReactNativeAppIntentsSyncState\.clearRebuild\(id, generation: generation\)/,
+  );
   assert.match(swift, /cached\.json == json/);
   assert.match(
     swift,

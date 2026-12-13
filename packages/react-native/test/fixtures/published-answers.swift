@@ -389,7 +389,7 @@ private struct ReactNativeAppIntentsSyncTimeout: LocalizedError {
 private enum ReactNativeAppIntentsSyncState {
   private static let lock = NSLock()
   nonisolated(unsafe) private static var latest = 0
-  nonisolated(unsafe) private static var needsRebuild: Set<String> = []
+  private static let rebuildKey = "ReactNativeAppIntentsNeedsRebuild"
 
   static func begin() -> Int {
     lock.lock(); defer { lock.unlock() }
@@ -402,20 +402,25 @@ private enum ReactNativeAppIntentsSyncState {
     return generation == latest
   }
 
-  // An entity id, or "*" when an all-entity sync timed out.
-  static func markNeedsRebuild(_ entityId: String?) {
+  // Kept in UserDefaults so a failed sync is still repaired after a restart.
+  static func markNeedsRebuild(_ entityIds: [String]) {
     lock.lock(); defer { lock.unlock() }
-    needsRebuild.insert(entityId ?? "*")
+    let defaults = reactNativeAppIntentsUserDefaults()
+    let marked = Set(defaults.stringArray(forKey: rebuildKey) ?? []).union(entityIds)
+    defaults.set(Array(marked), forKey: rebuildKey)
   }
 
-  static func takeRebuild(_ entityId: String, all: Bool) -> Bool {
+  static func needsRebuild(_ entityId: String) -> Bool {
     lock.lock(); defer { lock.unlock() }
-    let value = needsRebuild.contains(entityId) || needsRebuild.contains("*")
-    needsRebuild.remove(entityId)
+    return (reactNativeAppIntentsUserDefaults().stringArray(forKey: rebuildKey) ?? []).contains(entityId)
+  }
 
-    if all { needsRebuild.remove("*") }
-
-    return value
+  // A late success from a timed-out sync must not clear a mark a newer sync still relies on.
+  static func clearRebuild(_ entityId: String, generation: Int) {
+    lock.lock(); defer { lock.unlock() }
+    guard generation == latest else { return }
+    let defaults = reactNativeAppIntentsUserDefaults()
+    defaults.set((defaults.stringArray(forKey: rebuildKey) ?? []).filter { $0 != entityId }, forKey: rebuildKey)
   }
 }
 
@@ -508,12 +513,13 @@ final class ReactNativeAppIntentsGeneratedBridge: NSObject {
   }
 
   private static let syncGate = ReactNativeAppIntentsSyncGate()
+  private static let spotlightEntityIds: [String] = []
   nonisolated(unsafe) private static var onscreenOwners: [(token: String, entityId: String, id: String)] = []
 
   fileprivate static func syncCatalog(entityId: String?, rebuild: Bool) async throws {
     await syncGate.acquire()
 
-    // A timed-out sync may have left Spotlight half-updated, so the next one for that entity rebuilds.
+    // A timed-out or failed sync may have left Spotlight half-updated, so the next one for that entity rebuilds.
     let generation = ReactNativeAppIntentsSyncState.begin()
 
     do {
@@ -522,8 +528,9 @@ final class ReactNativeAppIntentsGeneratedBridge: NSObject {
       }
       await syncGate.release()
     } catch {
+      // A timeout leaves the background work running; a failure may have indexed part of a batch.
       if error is ReactNativeAppIntentsSyncTimeout {
-        ReactNativeAppIntentsSyncState.markNeedsRebuild(entityId)
+        ReactNativeAppIntentsSyncState.markNeedsRebuild(entityId.map { [$0] } ?? spotlightEntityIds)
       }
 
       await syncGate.release()
