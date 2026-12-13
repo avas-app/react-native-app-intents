@@ -847,19 +847,21 @@ function normalizeAndroidMetadata(
   return Object.keys(metadata).length > 0 ? metadata : undefined;
 }
 
-/** Placeholders a `fromEntity` template may use: `{title}`, `{subtitle}` and `{value.path}`. */
-export const FROM_ENTITY_PLACEHOLDER_PATTERN = /\{([^{}]*)\}/g;
-
+/** Placeholders a `fromEntity` template may use: `{title}` and `{value.path}` to a required scalar field. */
 function describeFromEntityPlaceholderIssue(
   entity: EntityDefinition<any>,
   placeholder: string,
 ): string | undefined {
-  if (placeholder === "title" || placeholder === "subtitle") {
+  if (placeholder === "title") {
     return undefined;
   }
 
+  if (placeholder === "subtitle") {
+    return `"{subtitle}" can be absent and would make the whole reply fall back; use {title} or {value.path}`;
+  }
+
   if (!placeholder.startsWith("value.")) {
-    return `unknown placeholder "{${placeholder}}"; use {title}, {subtitle} or {value.path}`;
+    return `unknown placeholder "{${placeholder}}"; use {title} or {value.path}`;
   }
 
   let current: AnyParameterDefinition = entity.schema;
@@ -870,6 +872,10 @@ function describeFromEntityPlaceholderIssue(
     }
 
     current = current.fields[key] as AnyParameterDefinition;
+
+    if (current.optional) {
+      return `placeholder "{${placeholder}}" points at an optional field that can be absent and would make the whole reply fall back; make the field required`;
+    }
   }
 
   if (!["string", "int", "number", "bool"].includes(current.kind)) {
@@ -943,8 +949,8 @@ function normalizeFromEntityResponse(
 
     if (field === "template") {
       for (const variant of variants) {
-        for (const match of variant.matchAll(FROM_ENTITY_PLACEHOLDER_PATTERN)) {
-          const issue = describeFromEntityPlaceholderIssue(entity, match[1]!);
+        for (const placeholder of collectTemplatePlaceholders(variant)) {
+          const issue = describeFromEntityPlaceholderIssue(entity, placeholder);
 
           if (issue) {
             appendIssue(issues, scope, `ios.appIntent.response.fromEntity.template: ${issue}.`);

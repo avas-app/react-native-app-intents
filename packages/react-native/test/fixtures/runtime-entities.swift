@@ -285,7 +285,7 @@ private enum OrderEntityCatalog {
 
 @available(iOS 18.0, *)
 extension OrderEntityCatalog {
-  static func syncSpotlight(rebuild: Bool, generation: Int) async throws {
+  static func syncSpotlight(rebuild: Bool, full: Bool, generation: Int) async throws {
     let defaults = reactNativeAppIntentsUserDefaults()
     let index = CSSearchableIndex.default()
     let visible = records.filter { !$0.hideInSpotlight }
@@ -309,10 +309,12 @@ extension OrderEntityCatalog {
       try await index.deleteAppEntities(identifiedBy: Array(removed), ofType: OrderAppEntity.self)
     }
 
-    // Re-index everything visible: the stored record can outlive the index (e.g. app group data after a reinstall).
-    if !visible.isEmpty {
+    // A launch or full sync re-indexes everything, since the stored record can outlive the index (e.g. after a reinstall); others index only new or changed entries.
+    let toIndex = full || rebuild ? visible : visible.filter { previous[$0.id] != $0.fingerprint }
+
+    if !toIndex.isEmpty {
       try ensureCurrent()
-      try await index.indexAppEntities(visible.map { OrderAppEntity(id: $0.id) }, priority: 0)
+      try await index.indexAppEntities(toIndex.map { OrderAppEntity(id: $0.id) }, priority: 0)
     }
 
     try ensureCurrent()
@@ -764,7 +766,7 @@ final class ReactNativeAppIntentsGeneratedBridge: NSObject {
       for id in ["order"] where entityId == nil || entityId == id {
         switch id {
         case "order":
-          try await OrderEntityCatalog.syncSpotlight(rebuild: rebuild || ReactNativeAppIntentsSyncState.takeRebuild(id, all: entityId == nil), generation: generation)
+          try await OrderEntityCatalog.syncSpotlight(rebuild: rebuild || ReactNativeAppIntentsSyncState.takeRebuild(id, all: entityId == nil), full: entityId == nil, generation: generation)
         default:
           break
         }

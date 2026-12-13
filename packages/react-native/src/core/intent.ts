@@ -62,8 +62,8 @@ export interface IntentBehavior {
 /**
  * Builds the spoken reply from a runtime entity's last published entry, without starting JS.
  *
- * Placeholders in `template`: `{title}`, `{subtitle}` and `{value.path}` (a string, int, number or
- * bool field of the entity schema). Values are spoken as published, so format numbers and dates
+ * Placeholders in `template`: `{title}` and `{value.path}` (a required string, int, number or
+ * bool field of the entity schema; `{subtitle}` and optional fields are rejected because they can be absent). Values are spoken as published, so format numbers and dates
  * before `setEntities`. The entry is read from the shared app-group defaults, so anything published
  * can be spoken while the device is locked.
  */

@@ -129,53 +129,58 @@ private func reactNativeAppIntentsParseCatalog(_ json: String) -> [ReactNativeAp
 private func reactNativeAppIntentsFillTemplate(
   _ template: String,
   title: String,
-  subtitle: String?,
   jsonValue: String
 ) -> String? {
   let root = try? JSONSerialization.jsonObject(with: Data(jsonValue.utf8), options: [.fragmentsAllowed])
+  let chars = Array(template)
   var result = ""
-  var rest = Substring(template)
+  var index = 0
 
-  while let open = rest.firstIndex(of: "{") {
-    result.append(contentsOf: rest[rest.startIndex..<open])
-    let afterOpen = rest.index(after: open)
-    guard let close = rest[afterOpen...].firstIndex(of: "}") else {
-      result.append(contentsOf: rest[open...])
-      return result
-    }
+  while index < chars.count {
+    let char = chars[index]
 
-    let key = String(rest[afterOpen..<close])
-    let replacement: String?
-
-    switch key {
-    case "title":
-      replacement = title
-    case "subtitle":
-      replacement = subtitle
-    default:
-      var node: Any? = key.hasPrefix("value.") ? root : nil
-      for part in key.dropFirst("value.".count).split(separator: ".") {
-        node = (node as? [String: Any])?[String(part)]
+    if char == "{" || char == "}" {
+      if index + 1 < chars.count, chars[index + 1] == char {
+        result.append(char)
+        index += 2
+        continue
       }
 
-      if let text = node as? String {
-        replacement = text
-      } else if let number = node as? NSNumber {
-        replacement = CFGetTypeID(number) == CFBooleanGetTypeID() ? (number.boolValue ? "true" : "false") : number.stringValue
-      } else {
-        replacement = nil
+      if char == "{", let close = chars[(index + 1)...].firstIndex(where: { $0 == "{" || $0 == "}" }), chars[close] == "}" {
+        let key = String(chars[(index + 1)..<close]).trimmingCharacters(in: .whitespaces)
+        let replacement: String?
+
+        if key == "title" {
+          replacement = title
+        } else {
+          var node: Any? = key.hasPrefix("value.") ? root : nil
+          for part in key.dropFirst("value.".count).split(separator: ".") {
+            node = (node as? [String: Any])?[String(part)]
+          }
+
+          if let text = node as? String {
+            replacement = text
+          } else if let number = node as? NSNumber {
+            replacement = CFGetTypeID(number) == CFBooleanGetTypeID() ? (number.boolValue ? "true" : "false") : number.stringValue
+          } else {
+            replacement = nil
+          }
+        }
+
+        guard let replacement else {
+          return nil
+        }
+
+        result.append(replacement)
+        index = close + 1
+        continue
       }
     }
 
-    guard let replacement else {
-      return nil
-    }
-
-    result.append(replacement)
-    rest = rest[rest.index(after: close)...]
+    result.append(char)
+    index += 1
   }
 
-  result.append(contentsOf: rest)
   return result
 }
 
@@ -333,7 +338,7 @@ struct OrderEtaIntent: AppIntent {
     let now = Date().timeIntervalSince1970 * 1000
     if let record = EtaEntityCatalog.record(for: entryId),
       (record.expiresAt ?? .infinity) > now,
-      let text = reactNativeAppIntentsFillTemplate(String(localized: LocalizedStringResource("intent.orderEta.fromEntity.template", defaultValue: "Arriving in {value.minutes} min, {title}", table: "AppIntents")), title: record.title, subtitle: record.subtitle, jsonValue: record.jsonValue) {
+      let text = reactNativeAppIntentsFillTemplate(String(localized: LocalizedStringResource("intent.orderEta.fromEntity.template", defaultValue: "Arriving in {value.minutes} min, {title}", table: "AppIntents")), title: record.title, jsonValue: record.jsonValue) {
       return .result(dialog: IntentDialog(LocalizedStringResource(stringLiteral: text)))
     }
 
@@ -361,7 +366,7 @@ struct OrderEtaForIntent: AppIntent {
     let now = Date().timeIntervalSince1970 * 1000
     if let record = EtaEntityCatalog.record(for: entryId),
       (record.expiresAt ?? .infinity) > now,
-      let text = reactNativeAppIntentsFillTemplate(String(localized: LocalizedStringResource("intent.orderEtaFor.fromEntity.template", defaultValue: "{value.driver.name} is {value.live}", table: "AppIntents")), title: record.title, subtitle: record.subtitle, jsonValue: record.jsonValue) {
+      let text = reactNativeAppIntentsFillTemplate(String(localized: LocalizedStringResource("intent.orderEtaFor.fromEntity.template", defaultValue: "{value.driver.name} is {value.live}", table: "AppIntents")), title: record.title, jsonValue: record.jsonValue) {
       return .result(dialog: IntentDialog(LocalizedStringResource(stringLiteral: text)))
     }
 

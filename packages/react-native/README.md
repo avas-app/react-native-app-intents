@@ -297,9 +297,9 @@ await appIntents.setEntities(eta, [
 ```
 
 - `entry` is a fixed `{ id }` or `{ param }`, the name of a string parameter or an entity parameter of the same entity that holds the id. Codegen fails if neither is given.
-- Placeholders: `{title}`, `{subtitle}` and `{value.path}` (a string, int, number or bool field). Codegen checks them against the entity schema. Values are spoken as published, so format numbers and dates before `setEntities`.
+- Placeholders: `{title}` and `{value.path}` (a required string, int, number or bool field), with the same `{{` and `}}` escapes as other templates. Codegen checks them against the entity schema and fails for `{subtitle}` and optional fields, because an absent value would make the whole reply fall back. Values are spoken as published, so format numbers and dates before `setEntities`.
 - Siri speaks `fallback` when the entry is missing, expired, or a placeholder has no value. It never queues the JS URL.
-- `expiresAt` (epoch milliseconds or a `Date`) is per entry and only applies to runtime entries; static `inventory` entries never expire. Expiry compares with the device clock. An expired entry still shows in Spotlight and queries, and changing `expiresAt` alone does not reindex Spotlight.
+- `expiresAt` (epoch milliseconds or a `Date`) is per entry and only applies to runtime entries; static `inventory` entries never expire. Expiry compares with the device clock. An expired entry still shows in Spotlight and queries, and `expiresAt` is not part of the Spotlight fingerprint, so changing it alone does not re-index the entry. Syncs after `setEntities` index only new or changed entries; the launch sync and `reindexEntities` index everything.
 - Privacy: the catalog sits in shared defaults and can be read while the device is locked. Do not publish values you would not want spoken on a locked phone.
 - It cannot be combined with `response.dialog` or `behavior.opensAppToForeground`. iOS only.
 
