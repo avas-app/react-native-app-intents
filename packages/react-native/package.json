@@ -68,12 +68,25 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@expo/require-utils": "^55.0.5 || ^58.0.0"
+  },
+  "devDependencies": {
     "@expo/config": "^55.0.16",
-    "@expo/config-plugins": "^55.0.8",
-    "@expo/require-utils": "^55.0.5"
+    "@expo/config-58": "npm:@expo/config@58.0.1",
+    "@expo/config-plugins": "^55.0.8"
   },
   "peerDependencies": {
+    "@expo/config": ">=55",
+    "@expo/config-plugins": ">=55",
     "react": "*",
     "react-native": "*"
+  },
+  "peerDependenciesMeta": {
+    "@expo/config": {
+      "optional": true
+    },
+    "@expo/config-plugins": {
+      "optional": true
+    }
   }
 }
