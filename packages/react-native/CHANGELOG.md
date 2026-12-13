@@ -4,6 +4,26 @@ All notable changes to this package are documented here.
 
 Entries before 0.2.5 were reconstructed from git history after the fact and may be incomplete.
 
+## 0.3.0-beta.3
+
+### Added
+
+- `ios.appIntent.response.fromEntity` answers from a runtime entity's last published entry without
+  starting JS, with a localized template, a fallback, and an optional per-entry `expiresAt`. Refs #17.
+- `ios.appIntent.nativeHandler: true` lets a background intent run a native async handler
+  registered per intent id, with a timeout. Without a registered handler the URL handoff still
+  runs. Refs #18.
+- `ios.appIntent.confirmation` asks for confirmation, with a localized prompt that can include
+  parameter values, before anything else runs. Declining runs nothing and queues no URL. Refs #19.
+
+### Fixed
+
+- A stuck catalog sync times out (`catalogSyncTimeoutMs` in JS, 30 s natively) instead of blocking
+  later `setEntities` calls, and a late result from a timed-out sync cannot overwrite newer data.
+  Refs #20.
+- `setEntities(entity, [])` after a publish that stored entries but failed to index now writes the
+  empty catalog. Refs #26.
+
 ## 0.3.0-beta.2
 
 ### Added
