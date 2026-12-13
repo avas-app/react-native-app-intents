@@ -4,6 +4,20 @@ All notable changes to this package are documented here.
 
 Entries before 0.2.5 were reconstructed from git history after the fact and may be incomplete.
 
+## Unreleased
+
+### Added
+
+- `transfer: { text, url }` on `defineEntity` makes the generated App Entity `Transferable`, so Siri
+  can share an onscreen entity's content instead of a screenshot. Refs #13.
+
+### Fixed
+
+- Entities exported from an intents file are generated even when no intent references them, so
+  `useOnscreenEntity` works without a placeholder intent. Refs #12.
+- `app-intents generate` finds `.mts`, `.cts`, `.mjs`, `.cjs` and `.js` configs without `--config`,
+  like the Expo plugin does. Refs #12.
+
 ## 0.3.0-beta.1
 
 ### Fixed

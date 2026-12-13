@@ -15,6 +15,7 @@ import {
   type AnyParameterDefinition,
   type AppIntentsSourceLocation,
   type AppleStringsEntry,
+  type EntityDefinition,
   type IntentDefinition,
   type LocalizedText,
   type NormalizedEntityMetadata,
@@ -53,6 +54,11 @@ interface LoadedIntentSource {
   importKind: "default" | "named";
   intent: IntentDefinition<any>;
   location: AppIntentsSourceLocation;
+}
+
+interface LoadedDefinitions {
+  intentSources: LoadedIntentSource[];
+  entities: Map<EntityDefinition<any>, AppIntentsSourceLocation>;
 }
 
 interface RenderedArtifacts {
@@ -194,6 +200,18 @@ function isIntentDefinition(value: unknown): value is IntentDefinition<any> {
   );
 }
 
+function isEntityDefinition(value: unknown): value is EntityDefinition<any> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "kind" in value &&
+    value.kind === "entity" &&
+    "id" in value &&
+    typeof value.id === "string" &&
+    "schema" in value
+  );
+}
+
 /** Converts a 0-based string offset into a 1-based line and column pair. */
 function toLineAndColumn(source: string, offset: number): { line: number; column: number } {
   const precedingText = source.slice(0, offset);
@@ -236,12 +254,13 @@ function findExportLocation(
   return undefined;
 }
 
-async function loadIntentSources(
+async function loadDefinitions(
   patterns: readonly string[],
   cwd: string,
-): Promise<LoadedIntentSource[]> {
+): Promise<LoadedDefinitions> {
   const modulePaths = await resolveIntentModulePaths(patterns, cwd);
   const loaded: LoadedIntentSource[] = [];
+  const entities: LoadedDefinitions["entities"] = new Map();
 
   for (const modulePath of modulePaths) {
     const displayPath = relative(cwd, modulePath).replaceAll("\\", "/") || modulePath;
@@ -261,6 +280,13 @@ async function loadIntentSources(
     const moduleSource = (await readExistingFile(modulePath)) ?? "";
 
     for (const [exportName, value] of Object.entries(moduleExports)) {
+      if (isEntityDefinition(value) && !entities.has(value)) {
+        entities.set(value, {
+          filePath: displayPath,
+          ...findExportLocation(moduleSource, exportName),
+        });
+      }
+
       if (!isIntentDefinition(value)) {
         continue;
       }
@@ -277,13 +303,13 @@ async function loadIntentSources(
     }
   }
 
-  if (loaded.length === 0) {
+  if (loaded.length === 0 && entities.size === 0) {
     throw new Error(
-      `No intent definitions were found for the configured patterns (${patterns.join(", ")}) under ${cwd}.\nCheck that the "intents" globs in your app-intents config match files that export defineIntent(...) values.`,
+      `No intent or entity definitions were found for the configured patterns (${patterns.join(", ")}) under ${cwd}.\nCheck that the "intents" globs in your app-intents config match files that export defineIntent(...) or defineEntity(...) values.`,
     );
   }
 
-  return loaded;
+  return { entities, intentSources: loaded };
 }
 
 function toPascalCase(value: string): string {
@@ -984,6 +1010,57 @@ function renderSwiftDisplayRepresentationLiteral(
   return `DisplayRepresentation(${argumentsList.join(", ")})`;
 }
 
+function renderSwiftOptionalString(value: string | undefined): string {
+  return value === undefined ? "nil" : `"${escapeSwiftString(value)}"`;
+}
+
+function renderSwiftTransferable(
+  entity: NormalizedEntityMetadata,
+  recordExpression: string,
+): string[] {
+  if (!entity.transfer) {
+    return [];
+  }
+
+  const entityTypeName = getSwiftEntityTypeName(entity.id);
+  const renderRepresentation = (type: string, property: string) => [
+    `    ProxyRepresentation { (entity: ${entityTypeName}) throws -> ${type} in`,
+    `      guard let value = entity.${property} else {`,
+    "        throw CocoaError(.fileReadNoSuchFile)",
+    "      }",
+    "      return value",
+    "    }",
+    `    .exportingCondition { $0.${property} != nil }`,
+  ];
+
+  return [
+    "@available(iOS 16.0, *)",
+    `extension ${entityTypeName}: Transferable {`,
+    ...(entity.transfer.text
+      ? [
+          "  private var transferText: String? {",
+          `    ${recordExpression}?.transferText`,
+          "  }",
+          "",
+        ]
+      : []),
+    ...(entity.transfer.url
+      ? [
+          "  private var transferURL: URL? {",
+          `    ${recordExpression}?.transferURL.flatMap { URL(string: $0) }`,
+          "  }",
+          "",
+        ]
+      : []),
+    "  static var transferRepresentation: some TransferRepresentation {",
+    ...(entity.transfer.text ? renderRepresentation("String", "transferText") : []),
+    ...(entity.transfer.url ? renderRepresentation("URL", "transferURL") : []),
+    "  }",
+    "}",
+    "",
+  ];
+}
+
 function renderSwiftEntity(
   entity: NormalizedEntityMetadata,
   strings: LocalizableStringTable,
@@ -1002,7 +1079,13 @@ function renderSwiftEntity(
         [item.identifier, item.displayRepresentation.title, item.displayRepresentation.subtitle]
           .filter(Boolean)
           .join(" "),
-      )}"`,
+      )}"${entity.transfer ? "," : ""}`,
+      ...(entity.transfer
+        ? [
+            `      transferText: ${renderSwiftOptionalString(item.transferText)},`,
+            `      transferURL: ${renderSwiftOptionalString(item.transferUrl)}`,
+          ]
+        : []),
       "    ),",
     ].join("\n"),
   );
@@ -1025,12 +1108,14 @@ function renderSwiftEntity(
     "  }",
     "}",
     "",
+    ...renderSwiftTransferable(entity, `${entityCatalogTypeName}.recordsById[id]`),
     "@available(iOS 16.0, *)",
     `private struct ${entityRecordTypeName} {`,
     "  let id: String",
     "  let displayRepresentation: DisplayRepresentation",
     "  let jsonValue: String",
     "  let searchText: String",
+    ...(entity.transfer ? ["  let transferText: String?", "  let transferURL: String?"] : []),
     "}",
     "",
     "@available(iOS 16.0, *)",
@@ -1118,7 +1203,9 @@ function renderSwiftRuntimeEntity(
       "      hideInSpotlight: false,",
       `      title: "${escapeSwiftString(item.displayRepresentation.title)}",`,
       `      subtitle: ${item.displayRepresentation.subtitle ? `"${escapeSwiftString(item.displayRepresentation.subtitle)}"` : "nil"},`,
-      `      fingerprint: "${escapeSwiftString(JSON.stringify([item.identifier, item.displayRepresentation, item.jsonValue]))}"`,
+      `      fingerprint: "${escapeSwiftString(JSON.stringify([item.identifier, item.displayRepresentation, item.jsonValue]))}",`,
+      `      transferText: ${renderSwiftOptionalString(item.transferText)},`,
+      `      transferURL: ${renderSwiftOptionalString(item.transferUrl)}`,
       "    ),",
     ].join("\n");
   });
@@ -1140,6 +1227,7 @@ function renderSwiftRuntimeEntity(
     "  }",
     "}",
     "",
+    ...renderSwiftTransferable(entity, `${entityCatalogTypeName}.record(for: id)`),
   ];
 
   if (entity.spotlight) {
@@ -1176,6 +1264,8 @@ function renderSwiftRuntimeEntity(
     "  let title: String",
     "  let subtitle: String?",
     "  let synonyms: [String]",
+    "  let transferText: String?",
+    "  let transferURL: String?",
     "",
     "  init(",
     "    id: String,",
@@ -1185,7 +1275,9 @@ function renderSwiftRuntimeEntity(
     "    hideInSpotlight: Bool,",
     "    title: String,",
     "    subtitle: String?,",
-    "    fingerprint: String",
+    "    fingerprint: String,",
+    "    transferText: String?,",
+    "    transferURL: String?",
     "  ) {",
     "    self.id = id",
     "    self.displayRepresentation = displayRepresentation",
@@ -1196,6 +1288,8 @@ function renderSwiftRuntimeEntity(
     "    self.subtitle = subtitle",
     "    self.synonyms = []",
     "    self.fingerprint = fingerprint",
+    "    self.transferText = transferText",
+    "    self.transferURL = transferURL",
     "  }",
     "",
     "  init(entry: ReactNativeAppIntentsCatalogEntry) {",
@@ -1211,6 +1305,8 @@ function renderSwiftRuntimeEntity(
     '    self.searchText = ([entry.id, entry.title] + [entry.subtitle].compactMap { $0 } + entry.synonyms).joined(separator: " ")',
     "    self.hideInSpotlight = entry.hideInSpotlight",
     "    self.fingerprint = entry.fingerprint",
+    "    self.transferText = entry.transferText",
+    "    self.transferURL = entry.transferURL",
     "  }",
     "}",
     "",
@@ -1336,6 +1432,8 @@ function renderSwiftCatalogHelpers(): string {
     "  let jsonValue: String",
     "  let hideInSpotlight: Bool",
     "  let fingerprint: String",
+    "  let transferText: String?",
+    "  let transferURL: String?",
     "}",
     "",
     "private final class ReactNativeAppIntentsCatalogCache: @unchecked Sendable {",
@@ -1389,7 +1487,9 @@ function renderSwiftCatalogHelpers(): string {
     '      synonyms: (item["synonyms"] as? [String]) ?? [],',
     "      jsonValue: String(decoding: valueData, as: UTF8.self),",
     '      hideInSpotlight: (item["hideInSpotlight"] as? Bool) ?? false,',
-    "      fingerprint: String(decoding: itemData, as: UTF8.self)",
+    "      fingerprint: String(decoding: itemData, as: UTF8.self),",
+    '      transferText: item["transferText"] as? String,',
+    '      transferURL: item["transferUrl"] as? String',
     "    )",
     "  }",
     "}",
@@ -1758,6 +1858,7 @@ function renderSwift(
   const declarations: string[] = [
     "import AppIntents",
     ...(needsBridge ? ["import CoreSpotlight"] : []),
+    ...(entityMetadata.some((entity) => entity.transfer) ? ["import CoreTransferable"] : []),
     "import Foundation",
     ...(needsBridge ? ["import UIKit"] : []),
     "",
@@ -2412,16 +2513,22 @@ async function writeArtifact(
 }
 
 async function renderArtifacts(config: AppIntentsConfig, cwd: string): Promise<RenderedArtifacts> {
-  const intentSources = await loadIntentSources(config.intents, cwd);
+  const { entities, intentSources } = await loadDefinitions(config.intents, cwd);
+  const exportedEntities = [...entities.keys()];
   const intents = intentSources.map((source) => source.intent);
-  const sourceLocations = new Map<object, AppIntentsSourceLocation>(
-    intentSources.map((source) => [source.intent, source.location]),
-  );
+  const sourceLocations = new Map<object, AppIntentsSourceLocation>([
+    ...entities,
+    ...intentSources.map((source) => [source.intent, source.location] as const),
+  ]);
   const defaultLocale = normalizeLocaleTag(config.localization?.defaultLocale ?? DEFAULT_LOCALE);
   const normalizeOptions = { defaultLocale, sourceLocations };
   const normalizedIntents = normalizeIntentDefinitions(intents, normalizeOptions);
-  const normalizedEntities = normalizeReferencedEntities(intents, normalizeOptions);
-  const locales = collectProjectLocales(intents, normalizeOptions);
+  const normalizedEntities = normalizeReferencedEntities(
+    intents,
+    normalizeOptions,
+    exportedEntities,
+  );
+  const locales = collectProjectLocales(intents, normalizeOptions, exportedEntities);
   const translatedLocales = locales.filter((locale) => locale !== defaultLocale);
   const artifacts: Array<GeneratedArtifact & { content: string }> = [];
   const diagnostics = getAndroidDiagnostics(normalizedIntents, config);

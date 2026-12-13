@@ -3,7 +3,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
-import { defineEntity, defineIntent, normalizeReferencedEntities, p } from "../src/core/index.js";
+import {
+  collectProjectLocales,
+  defineEntity,
+  defineIntent,
+  normalizeReferencedEntities,
+  p,
+} from "../src/core/index.js";
 import { generateAppIntents } from "../src/codegen/index.js";
 
 async function generateSwift(sourceLines: string[]): Promise<string> {
@@ -277,4 +283,87 @@ test("a valid spotlight entity normalizes with its open intent id, by id or by f
     assert.equal(normalized?.catalog, "runtime");
     assert.deepEqual(normalized?.spotlight, { openIntentId: "openOrder" });
   }
+});
+
+const tripLines = (id: string, options: string[]): string[] => [
+  `export const ${id} = defineEntity({`,
+  `  id: "${id}",`,
+  ...options,
+  "  schema: p.object({ tripId: p.string() }),",
+  "  identifier: (o) => o.tripId,",
+  "  displayRepresentation: (o) => ({ title: `Trip ${o.tripId}` }),",
+  "});",
+];
+const importLine =
+  'import { defineEntity, defineIntent, p } from "@avasapp/react-native-app-intents";';
+
+test("an exported entity that no intent references is generated", async () => {
+  const swift = await generateSwift([
+    importLine,
+    ...tripLines("trip", ['  catalog: "runtime",', '  title: { en: "Trip", fr: "Trajet" },']),
+    'export const hello = defineIntent({ id: "hello", title: "Hello", params: {} });',
+  ]);
+
+  assert.match(swift, /struct TripAppEntity: AppEntity/);
+  assert.match(swift, /EntityIdentifier\(for: TripAppEntity\.self, identifier: id\)/);
+});
+
+test("a project that exports only entities generates", async () => {
+  const swift = await generateSwift([importLine, ...tripLines("trip", ['  catalog: "runtime",'])]);
+
+  assert.match(swift, /struct TripAppEntity: AppEntity/);
+});
+
+test("two exported entities with the same id are rejected", async () => {
+  await assert.rejects(
+    generateSwift([
+      importLine,
+      ...tripLines("trip", []),
+      ...tripLines("other", []).map((line) => line.replace('id: "other"', 'id: "trip"')),
+    ]),
+    /Duplicate entity id/,
+  );
+});
+
+test("locales used only by an unreferenced entity are collected", () => {
+  const trip = entityWith({ title: { en: "Trip", fr: "Trajet" } });
+
+  assert.deepEqual(collectProjectLocales([], {}, [trip]), ["en", "fr"]);
+});
+
+const transferOption = [
+  "  transfer: {",
+  '    text: (o) => `Trip "${o.tripId}"`,',
+  '    url: (o) => (o.tripId === "2" ? undefined : `https://example.com/t/${o.tripId}`),',
+  "  },",
+];
+
+test("transfer makes static and runtime entities Transferable", async () => {
+  const swift = await generateSwift([
+    importLine,
+    ...tripLines("trip", ['  catalog: "runtime",', ...transferOption]),
+    ...tripLines("stop", ['  inventory: [{ tripId: "1" }, { tripId: "2" }],', ...transferOption]),
+    ...tripLines("link", ['  catalog: "runtime",', "  transfer: { url: () => undefined },"]),
+    ...tripLines("plain", ['  catalog: "runtime",']),
+  ]);
+
+  assert.equal(swift, await readFixture("transferable-entities.swift", swift));
+  assert.match(swift, /import CoreTransferable/);
+  assert.match(swift, /extension TripAppEntity: Transferable/);
+  assert.match(swift, /extension StopAppEntity: Transferable/);
+  assert.match(
+    swift,
+    /transferText: "Trip \\"1\\"",\n {6}transferURL: "https:\/\/example\.com\/t\/1"/,
+  );
+  assert.match(swift, /transferText: "Trip \\"2\\"",\n {6}transferURL: nil/);
+  assert.doesNotMatch(swift, /extension PlainAppEntity: Transferable/);
+});
+
+test("a relative transfer url in the inventory is rejected", () => {
+  const bad = entityWith({
+    inventory: [{ orderNumber: "1" }],
+    transfer: { url: () => "/orders/1" },
+  });
+
+  assert.throws(() => normalizeReferencedEntities([], {}, [bad]), /must return an absolute URL/);
 });

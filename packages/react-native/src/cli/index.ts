@@ -1,7 +1,9 @@
+import { access } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
+  DEFAULT_CONFIG_FILE_NAMES,
   defineAppIntentsConfig,
   generateAppIntents,
   type AppIntentsConfigInput,
@@ -53,11 +55,22 @@ async function loadConfig(cwd: string, configPath: string): Promise<AppIntentsCo
   return candidate;
 }
 
-function resolveConfigPath(args: readonly string[]): string {
+async function resolveConfigPath(args: readonly string[], cwd: string): Promise<string> {
   const index = args.indexOf("--config");
 
   if (index === -1) {
-    return "app-intents.config.ts";
+    for (const name of DEFAULT_CONFIG_FILE_NAMES) {
+      try {
+        await access(resolve(cwd, name));
+        return name;
+      } catch {
+        // Try the next supported config filename.
+      }
+    }
+
+    throw new Error(
+      `Could not find an app intents config in ${cwd}. Create ${DEFAULT_CONFIG_FILE_NAMES[0]} or pass --config.`,
+    );
   }
 
   const configPath = args[index + 1];
@@ -92,7 +105,7 @@ export async function runCli(
 
   try {
     const cwd = io.cwd ? io.cwd() : process.cwd();
-    const configPath = resolveConfigPath(args);
+    const configPath = await resolveConfigPath(args, cwd);
     const config = defineAppIntentsConfig(await loadConfig(cwd, configPath));
     const result = await generateAppIntents(config, {
       cwd,
