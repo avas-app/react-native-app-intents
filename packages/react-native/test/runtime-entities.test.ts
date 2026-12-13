@@ -271,3 +271,28 @@ test("bindEntityTag is a no-op when native lacks setEntityTag", () => {
   delete native.setEntityTag;
   assert.doesNotThrow(() => bindEntityTag(native, 1, order, "1")());
 });
+
+test("setEntities stores transfer values and getEntities leaves them out", async () => {
+  const { native, store } = createNative();
+  const runtime = runtimeFor(native);
+  const shareable = defineEntity({
+    ...order,
+    transfer: {
+      text: (value) => `Order ${value.orderNumber}`,
+      url: (value) =>
+        value.orderNumber === "bad" ? "/orders/bad" : `https://example.com/${value.orderNumber}`,
+    },
+  });
+  const entry = { id: "7", title: "Order 7", value: { orderNumber: "7" } };
+
+  await runtime.setEntities(shareable, [entry]);
+
+  assert.deepEqual(JSON.parse(store() ?? ""), [
+    { ...entry, transferText: "Order 7", transferUrl: "https://example.com/7" },
+  ]);
+  assert.deepEqual(await runtime.getEntities(shareable), [entry]);
+  await assert.rejects(
+    runtime.setEntities(shareable, [{ ...entry, value: { orderNumber: "bad" } }]),
+    /entry "7": transfer\.url\(\) must return an absolute URL/,
+  );
+});

@@ -6,6 +6,7 @@ import * as ExpoConfigPlugins from "@expo/config-plugins";
 import type { ConfigPlugin } from "@expo/config-plugins";
 import type { InfoPlist } from "@expo/config-plugins/build/ios/IosConfig.types";
 import {
+  DEFAULT_CONFIG_FILE_NAMES,
   defineAppIntentsConfig,
   generateAppIntents,
   type AppIntentsConfig,
@@ -30,14 +31,6 @@ const {
     }
   ).default ?? ExpoConfigPlugins;
 const EXPO_PLUGIN_PACKAGE_NAME = "@avasapp/react-native-app-intents";
-const DEFAULT_CONFIG_FILE_NAMES = [
-  "app-intents.config.ts",
-  "app-intents.config.mts",
-  "app-intents.config.cts",
-  "app-intents.config.mjs",
-  "app-intents.config.cjs",
-  "app-intents.config.js",
-] as const;
 const GENERATED_IOS_SOURCE_FILE_NAME = "GeneratedAppIntents.swift";
 const DEFAULT_ANDROID_MANIFEST_PATH = "android/app/src/main/AndroidManifest.xml";
 const DEFAULT_ANDROID_SHORTCUTS_PATH = "android/app/src/main/res/xml/app_intents_shortcuts.xml";

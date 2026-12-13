@@ -1,3 +1,13 @@
+/** Config file names looked up, in order, when no path is given. */
+export const DEFAULT_CONFIG_FILE_NAMES = [
+  "app-intents.config.ts",
+  "app-intents.config.mts",
+  "app-intents.config.cts",
+  "app-intents.config.mjs",
+  "app-intents.config.cjs",
+  "app-intents.config.js",
+] as const;
+
 export interface IOSAppIntentsConfig {
   output?: string;
   appShortcutsProviderName?: string;
