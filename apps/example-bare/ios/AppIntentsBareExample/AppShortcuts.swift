@@ -62,6 +62,8 @@ private struct ReactNativeAppIntentsCatalogEntry {
   let jsonValue: String
   let hideInSpotlight: Bool
   let fingerprint: String
+  let transferText: String?
+  let transferURL: String?
 }
 
 private final class ReactNativeAppIntentsCatalogCache: @unchecked Sendable {
@@ -115,7 +117,9 @@ private func reactNativeAppIntentsParseCatalog(_ json: String) -> [ReactNativeAp
       synonyms: (item["synonyms"] as? [String]) ?? [],
       jsonValue: String(decoding: valueData, as: UTF8.self),
       hideInSpotlight: (item["hideInSpotlight"] as? Bool) ?? false,
-      fingerprint: String(decoding: itemData, as: UTF8.self)
+      fingerprint: String(decoding: itemData, as: UTF8.self),
+      transferText: item["transferText"] as? String,
+      transferURL: item["transferUrl"] as? String
     )
   }
 }
@@ -160,6 +164,8 @@ private struct OrderEntityRecord {
   let title: String
   let subtitle: String?
   let synonyms: [String]
+  let transferText: String?
+  let transferURL: String?
 
   init(
     id: String,
@@ -169,7 +175,9 @@ private struct OrderEntityRecord {
     hideInSpotlight: Bool,
     title: String,
     subtitle: String?,
-    fingerprint: String
+    fingerprint: String,
+    transferText: String?,
+    transferURL: String?
   ) {
     self.id = id
     self.displayRepresentation = displayRepresentation
@@ -180,6 +188,8 @@ private struct OrderEntityRecord {
     self.subtitle = subtitle
     self.synonyms = []
     self.fingerprint = fingerprint
+    self.transferText = transferText
+    self.transferURL = transferURL
   }
 
   init(entry: ReactNativeAppIntentsCatalogEntry) {
@@ -195,6 +205,8 @@ private struct OrderEntityRecord {
     self.searchText = ([entry.id, entry.title] + [entry.subtitle].compactMap { $0 } + entry.synonyms).joined(separator: " ")
     self.hideInSpotlight = entry.hideInSpotlight
     self.fingerprint = entry.fingerprint
+    self.transferText = entry.transferText
+    self.transferURL = entry.transferURL
   }
 }
 
@@ -211,7 +223,9 @@ private enum OrderEntityCatalog {
       hideInSpotlight: false,
       title: "Order #1234",
       subtitle: "Taylor",
-      fingerprint: "[\"1\",{\"imageSystemName\":\"bag\",\"subtitle\":\"Taylor\",\"title\":\"Order #1234\"},\"{\\\"id\\\":1,\\\"number\\\":\\\"1234\\\",\\\"customer\\\":\\\"Taylor\\\"}\"]"
+      fingerprint: "[\"1\",{\"imageSystemName\":\"bag\",\"subtitle\":\"Taylor\",\"title\":\"Order #1234\"},\"{\\\"id\\\":1,\\\"number\\\":\\\"1234\\\",\\\"customer\\\":\\\"Taylor\\\"}\"]",
+      transferText: nil,
+      transferURL: nil
     ),
   ]
 
