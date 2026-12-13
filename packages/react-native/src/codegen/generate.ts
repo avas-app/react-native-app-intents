@@ -21,6 +21,8 @@ import {
   type NormalizedEntityMetadata,
   type NormalizedIntentMetadata,
   type ObjectParameterDefinition,
+  collectLocalizedTemplatePlaceholders,
+  toPositionalFormat,
 } from "../core/index.js";
 
 import type { AppIntentsConfig } from "./config.js";
@@ -353,9 +355,13 @@ class LocalizableStringTable {
 
   private readonly records = new Map<string, LocalizableStringRecord>();
 
+  get defaultLocale(): string {
+    return this.defaultLocaleValue;
+  }
+
   constructor(
     readonly locales: readonly string[],
-    private readonly defaultLocale: string,
+    private readonly defaultLocaleValue: string,
   ) {
     this.localized = locales.length > 1;
   }
@@ -373,7 +379,8 @@ class LocalizableStringTable {
     comment: string,
   ): string {
     const defaultValue =
-      resolveLocalizedText(source, fallback, { defaultLocale: this.defaultLocale }) ?? fallback;
+      resolveLocalizedText(source, fallback, { defaultLocale: this.defaultLocaleValue }) ??
+      fallback;
 
     // A missing source means the value is a derived fallback such as a parameter name. Those are
     // not authored text, so they stay out of the translation tables.
@@ -387,7 +394,7 @@ class LocalizableStringTable {
       values[locale] =
         resolveLocalizedText(source, defaultValue, {
           locale,
-          defaultLocale: this.defaultLocale,
+          defaultLocale: this.defaultLocaleValue,
         }) ?? defaultValue;
     }
 
@@ -417,6 +424,36 @@ class LocalizableStringTable {
     return `LocalizedStringResource("${escapeSwiftString(key)}", defaultValue: "${escapeSwiftString(
       defaultValue,
     )}", table: "${IOS_STRINGS_TABLE_NAME}")`;
+  }
+
+  /**
+   * Renders a Swift `String` expression for a template with `{name}` placeholders.
+   *
+   * The table stores positional format strings (`%1$@`), so translators can reorder values; Swift
+   * formats the resolved string with `args`, one Swift string expression per placeholder name.
+   */
+  swiftTemplateExpression(
+    key: string,
+    source: LocalizedText,
+    comment: string,
+    placeholderNames: readonly string[],
+    args: readonly string[],
+  ): string {
+    const format = (text: string) => toPositionalFormat(text, placeholderNames);
+    const formatted: LocalizedText =
+      typeof source === "string"
+        ? format(source)
+        : Object.fromEntries(
+            Object.entries(source).map(([locale, text]) => [locale, format(text)]),
+          );
+    const defaultValue = this.register(key, formatted, "", comment);
+    const resource = this.localized
+      ? `LocalizedStringResource("${escapeSwiftString(key)}", defaultValue: "${escapeSwiftString(
+          defaultValue,
+        )}", table: "${IOS_STRINGS_TABLE_NAME}")`
+      : `LocalizedStringResource(stringLiteral: "${escapeSwiftString(defaultValue)}")`;
+
+    return `reactNativeAppIntentsFormat(${resource}, [${args.join(", ")}])`;
   }
 
   /** Returns every registered string translated into `locale`, in registration order. */
@@ -1806,6 +1843,64 @@ function renderSwiftPayloadAssignmentLines(
   ];
 }
 
+/** Swift `String` expression for a parameter's value inside a prompt template; unset optionals become "". */
+function renderSwiftTemplateArgument(parameter: SwiftRenderableParameter): string {
+  const toText = (value: string): string => {
+    switch (parameter.definition.kind) {
+      case "string":
+        return value;
+      case "date":
+        return `${value}.formatted(date: .abbreviated, time: .shortened)`;
+      case "entity":
+        return `String(localized: ${value}.displayRepresentation.title)`;
+      default:
+        return `String(${value})`;
+    }
+  };
+
+  return parameter.optional
+    ? `(${parameter.declarationName}.map { ${toText("$0")} } ?? "")`
+    : toText(parameter.declarationName);
+}
+
+/** `requestConfirmation` must stay the first statement of perform(): declining throws before anything runs. */
+function renderSwiftConfirmationLines(
+  intent: NormalizedIntentMetadata,
+  flattenedParametersByPath: ReadonlyMap<string, SwiftRenderableParameter>,
+  strings: LocalizableStringTable,
+): string[] {
+  const source = intent.intent.ios?.appIntent?.confirmation?.prompt;
+
+  if (!intent.ios?.appIntent?.confirmation || source === undefined) {
+    return [];
+  }
+
+  const names = collectLocalizedTemplatePlaceholders(source, strings.defaultLocale);
+  const args = names.map((name) => {
+    const parameter = flattenedParametersByPath.get(getSwiftParameterPathKey(name.split(".")));
+
+    if (!parameter) {
+      throw new Error(
+        `Confirmation prompt of "${intent.id}" references unknown parameter "${name}".`,
+      );
+    }
+
+    return renderSwiftTemplateArgument(parameter);
+  });
+  const prompt = strings.swiftTemplateExpression(
+    `intent.${intent.id}.confirmation`,
+    source,
+    `Confirmation prompt shown before the "${intent.id}" App Intent runs.`,
+    names,
+    args,
+  );
+
+  return [
+    `    try await requestConfirmation(result: .result(dialog: IntentDialog(LocalizedStringResource(stringLiteral: ${prompt}))))`,
+    "",
+  ];
+}
+
 function renderSwiftParameterSummary(
   intent: NormalizedIntentMetadata,
   parameters: readonly SwiftRenderableParameter[],
@@ -1921,6 +2016,15 @@ function renderSwift(
     declarations.push(renderSwiftCatalogHelpers());
   }
 
+  if (intentMetadata.some((intent) => intent.ios?.appIntent?.confirmation)) {
+    declarations.push(
+      "private func reactNativeAppIntentsFormat(_ resource: LocalizedStringResource, _ args: [String]) -> String {",
+      "  String(format: String(localized: resource), arguments: args.map { $0 as CVarArg })",
+      "}",
+      "",
+    );
+  }
+
   for (const entity of entityMetadata) {
     declarations.push(
       entity.catalog === "runtime"
@@ -2002,6 +2106,7 @@ function renderSwift(
       ...renderSwiftParameterSummary(intent, renderableParameters),
       ...(parameters.length === 0 ? [] : parameters.flatMap((parameter) => [parameter, ""])),
       `  func perform() async throws -> some ${dialog ? "IntentResult & ProvidesDialog" : "IntentResult"} {`,
+      ...renderSwiftConfirmationLines(intent, flattenedParametersByPath, strings),
       ...payloadBuilderLines,
       "    var components = URLComponents()",
       `    components.scheme = "${escapeSwiftString(scheme)}"`,
@@ -2218,6 +2323,19 @@ function getAndroidDiagnostics(
         "Verified App Links, Play Console setup, and any Assistant review steps remain manual Android setup tasks.",
       );
     }
+  }
+
+  const androidIgnoredConfirmations = intentMetadata.flatMap((intent) =>
+    intent.ios?.appIntent?.confirmation &&
+    (intent.android?.appAction || intent.android?.appFunction)
+      ? [intent.id]
+      : [],
+  );
+
+  if (androidIgnoredConfirmations.length > 0) {
+    diagnostics.push(
+      `Warning: ios.appIntent.confirmation is iOS-only and is ignored on Android for: ${androidIgnoredConfirmations.join("; ")}`,
+    );
   }
 
   if (iosAppIntentIds.length > 0) {

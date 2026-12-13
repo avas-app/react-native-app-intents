@@ -432,6 +432,7 @@ Calls from Gemini also require the app to be in Google's Connected Apps Platform
 - Use `ios.appIntent` to opt an intent into native Siri/App Intents generation.
 - `surfaces.siri` no longer enables App Intents by itself; keep using `surfaces.appShortcut` and `surfaces.spotlight` for those separate surfaces.
 - Static `ios.appIntent.response.dialog` is supported only for background intents; it cannot be combined with `behavior.opensAppToForeground`.
+- `ios.appIntent.confirmation.prompt` asks the user to confirm before anything runs (first statement of `perform()`); declining queues no URL. The prompt accepts `{param}` placeholders (`{object.field}` for nested fields, `{{`/`}}` for literal braces); entity params insert their display title and unset optional params insert nothing. Localized prompts are stored as positional formats (`%1$@`) in `AppIntents.strings`. Android ignores it (codegen prints a warning). Shortcuts automations cannot confirm interactively, so an automation that runs the intent will fail when the confirmation cannot be shown.
 - `object` params are flattened into Swift leaf parameters for App Intents, but phrases cannot interpolate the object parameter itself.
 
 ## iOS Siri / App Intents support matrix
