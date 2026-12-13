@@ -653,6 +653,8 @@ export interface EntityCatalogEntry<TEntity extends EntityDefinition<any>> {
   synonyms?: readonly string[];
   value: InferParameterValue<TEntity["schema"]>;
   hideInSpotlight?: boolean;
+  /** When a published-data Siri reply (`response.fromEntity`) stops using this entry: epoch milliseconds or a `Date`. Does not hide the entry from Spotlight or queries, and does not trigger a reindex. */
+  expiresAt?: number | Date;
 }
 
 interface StoredCatalogEntry {
@@ -662,6 +664,7 @@ interface StoredCatalogEntry {
   synonyms?: string[];
   value: unknown;
   hideInSpotlight?: boolean;
+  expiresAt?: number;
   transferText?: string;
   transferUrl?: string;
 }
@@ -713,6 +716,19 @@ function normalizeCatalog(
 
     if (entry.hideInSpotlight !== undefined) {
       stored.hideInSpotlight = entry.hideInSpotlight;
+    }
+
+    if (entry.expiresAt !== undefined) {
+      const expiresAt =
+        entry.expiresAt instanceof Date ? entry.expiresAt.getTime() : entry.expiresAt;
+
+      if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt)) {
+        throw new TypeError(
+          `setEntities(${entity.id}): entry "${entry.id}": expiresAt must be epoch milliseconds or a valid Date`,
+        );
+      }
+
+      stored.expiresAt = expiresAt;
     }
 
     try {

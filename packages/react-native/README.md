@@ -264,6 +264,45 @@ If native does not finish a sync in time (`catalogSyncTimeoutMs` on
 `createAppIntentsRuntime`, 90 s by default), `setEntities` rejects so the next call
 can go through; the stored catalog is already updated by then.
 
+## Answer from published data
+
+A background intent can speak a value your app published with `setEntities`, without starting JS.
+Siri reads the entry from the shared app-group defaults.
+
+```ts
+defineIntent({
+  id: "orderEta",
+  title: "Order ETA",
+  params: {},
+  ios: {
+    appIntent: {
+      response: {
+        fromEntity: {
+          entity: eta, // catalog: "runtime"
+          entry: { id: "current" }, // or { param: "orderId" }
+          template: {
+            en: "Arriving in {value.minutes} min.",
+            fr: "Arrivée dans {value.minutes} min.",
+          },
+          fallback: { en: "I don't have an ETA right now.", fr: "Je n'ai pas d'heure d'arrivée." },
+        },
+      },
+    },
+  },
+});
+
+await appIntents.setEntities(eta, [
+  { id: "current", title: "ETA", value: { minutes: "12" }, expiresAt: Date.now() + 5 * 60_000 },
+]);
+```
+
+- `entry` is a fixed `{ id }` or `{ param }`, the name of a string parameter or an entity parameter of the same entity that holds the id. Codegen fails if neither is given.
+- Placeholders: `{title}`, `{subtitle}` and `{value.path}` (a string, int, number or bool field). Codegen checks them against the entity schema. Values are spoken as published, so format numbers and dates before `setEntities`.
+- Siri speaks `fallback` when the entry is missing, expired, or a placeholder has no value. It never queues the JS URL.
+- `expiresAt` (epoch milliseconds or a `Date`) is per entry and only applies to runtime entries; static `inventory` entries never expire. Expiry compares with the device clock. An expired entry still shows in Spotlight and queries, and changing `expiresAt` alone does not reindex Spotlight.
+- Privacy: the catalog sits in shared defaults and can be read while the device is locked. Do not publish values you would not want spoken on a locked phone.
+- It cannot be combined with `response.dialog` or `behavior.opensAppToForeground`. iOS only.
+
 ## Spotlight
 
 Index an entity in Spotlight (iOS 18+) so it appears in search and Apple
@@ -475,4 +514,5 @@ Calls from Gemini also require the app to be in Google's Connected Apps Platform
 | `surfaces.siri` without `ios.appIntent`                  | Unsupported       | Core validation                              |
 | Object-param placeholders inside `phrases`               | Unsupported       | Core validation                              |
 | Custom bundled image assets in generated App Shortcuts   | Unsupported       | Documentation only                           |
+| Siri reply from a published runtime entity entry         | Supported         | Core validation, codegen snapshot            |
 | Dynamic Siri dialog sourced from JS/native perform logic | Not yet supported | Explicit non-goal for current slice          |

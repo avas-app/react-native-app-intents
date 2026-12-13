@@ -65,6 +65,7 @@ private struct ReactNativeAppIntentsCatalogEntry {
   let fingerprint: String
   let transferText: String?
   let transferURL: String?
+  let expiresAt: Double?
 }
 
 private final class ReactNativeAppIntentsCatalogCache: @unchecked Sendable {
@@ -106,7 +107,7 @@ private func reactNativeAppIntentsParseCatalog(_ json: String) -> [ReactNativeAp
       let title = item["title"] as? String,
       let value = item["value"],
       let valueData = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]),
-      let itemData = try? JSONSerialization.data(withJSONObject: item, options: [.sortedKeys])
+      let itemData = try? JSONSerialization.data(withJSONObject: item.filter { $0.key != "expiresAt" }, options: [.sortedKeys])
     else {
       return nil
     }
@@ -120,7 +121,8 @@ private func reactNativeAppIntentsParseCatalog(_ json: String) -> [ReactNativeAp
       hideInSpotlight: (item["hideInSpotlight"] as? Bool) ?? false,
       fingerprint: String(decoding: itemData, as: UTF8.self),
       transferText: item["transferText"] as? String,
-      transferURL: item["transferUrl"] as? String
+      transferURL: item["transferUrl"] as? String,
+      expiresAt: (item["expiresAt"] as? NSNumber)?.doubleValue
     )
   }
 }
@@ -167,6 +169,7 @@ private struct LinkEntityRecord {
   let synonyms: [String]
   let transferText: String?
   let transferURL: String?
+  let expiresAt: Double?
 
   init(
     id: String,
@@ -178,7 +181,8 @@ private struct LinkEntityRecord {
     subtitle: String?,
     fingerprint: String,
     transferText: String?,
-    transferURL: String?
+    transferURL: String?,
+    expiresAt: Double? = nil
   ) {
     self.id = id
     self.displayRepresentation = displayRepresentation
@@ -191,6 +195,7 @@ private struct LinkEntityRecord {
     self.fingerprint = fingerprint
     self.transferText = transferText
     self.transferURL = transferURL
+    self.expiresAt = expiresAt
   }
 
   init(entry: ReactNativeAppIntentsCatalogEntry) {
@@ -208,6 +213,7 @@ private struct LinkEntityRecord {
     self.fingerprint = entry.fingerprint
     self.transferText = entry.transferText
     self.transferURL = entry.transferURL
+    self.expiresAt = entry.expiresAt
   }
 }
 
@@ -306,6 +312,7 @@ private struct PlainEntityRecord {
   let synonyms: [String]
   let transferText: String?
   let transferURL: String?
+  let expiresAt: Double?
 
   init(
     id: String,
@@ -317,7 +324,8 @@ private struct PlainEntityRecord {
     subtitle: String?,
     fingerprint: String,
     transferText: String?,
-    transferURL: String?
+    transferURL: String?,
+    expiresAt: Double? = nil
   ) {
     self.id = id
     self.displayRepresentation = displayRepresentation
@@ -330,6 +338,7 @@ private struct PlainEntityRecord {
     self.fingerprint = fingerprint
     self.transferText = transferText
     self.transferURL = transferURL
+    self.expiresAt = expiresAt
   }
 
   init(entry: ReactNativeAppIntentsCatalogEntry) {
@@ -347,6 +356,7 @@ private struct PlainEntityRecord {
     self.fingerprint = entry.fingerprint
     self.transferText = entry.transferText
     self.transferURL = entry.transferURL
+    self.expiresAt = entry.expiresAt
   }
 }
 
@@ -594,6 +604,7 @@ private struct TripEntityRecord {
   let synonyms: [String]
   let transferText: String?
   let transferURL: String?
+  let expiresAt: Double?
 
   init(
     id: String,
@@ -605,7 +616,8 @@ private struct TripEntityRecord {
     subtitle: String?,
     fingerprint: String,
     transferText: String?,
-    transferURL: String?
+    transferURL: String?,
+    expiresAt: Double? = nil
   ) {
     self.id = id
     self.displayRepresentation = displayRepresentation
@@ -618,6 +630,7 @@ private struct TripEntityRecord {
     self.fingerprint = fingerprint
     self.transferText = transferText
     self.transferURL = transferURL
+    self.expiresAt = expiresAt
   }
 
   init(entry: ReactNativeAppIntentsCatalogEntry) {
@@ -635,6 +648,7 @@ private struct TripEntityRecord {
     self.fingerprint = entry.fingerprint
     self.transferText = entry.transferText
     self.transferURL = entry.transferURL
+    self.expiresAt = entry.expiresAt
   }
 }
 

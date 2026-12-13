@@ -19,6 +19,8 @@ import {
   type IntentDefinition,
   type LocalizedText,
   type NormalizedEntityMetadata,
+  type IOSAppIntentFromEntityResponse,
+  type NormalizedIOSFromEntityResponseMetadata,
   type NormalizedIntentMetadata,
   type ObjectParameterDefinition,
   collectLocalizedTemplatePlaceholders,
@@ -1303,6 +1305,7 @@ function renderSwiftRuntimeEntity(
     "  let synonyms: [String]",
     "  let transferText: String?",
     "  let transferURL: String?",
+    "  let expiresAt: Double?",
     "",
     "  init(",
     "    id: String,",
@@ -1314,7 +1317,8 @@ function renderSwiftRuntimeEntity(
     "    subtitle: String?,",
     "    fingerprint: String,",
     "    transferText: String?,",
-    "    transferURL: String?",
+    "    transferURL: String?,",
+    "    expiresAt: Double? = nil",
     "  ) {",
     "    self.id = id",
     "    self.displayRepresentation = displayRepresentation",
@@ -1327,6 +1331,7 @@ function renderSwiftRuntimeEntity(
     "    self.fingerprint = fingerprint",
     "    self.transferText = transferText",
     "    self.transferURL = transferURL",
+    "    self.expiresAt = expiresAt",
     "  }",
     "",
     "  init(entry: ReactNativeAppIntentsCatalogEntry) {",
@@ -1344,6 +1349,7 @@ function renderSwiftRuntimeEntity(
     "    self.fingerprint = entry.fingerprint",
     "    self.transferText = entry.transferText",
     "    self.transferURL = entry.transferURL",
+    "    self.expiresAt = entry.expiresAt",
     "  }",
     "}",
     "",
@@ -1480,6 +1486,7 @@ function renderSwiftCatalogHelpers(): string {
     "  let fingerprint: String",
     "  let transferText: String?",
     "  let transferURL: String?",
+    "  let expiresAt: Double?",
     "}",
     "",
     "private final class ReactNativeAppIntentsCatalogCache: @unchecked Sendable {",
@@ -1521,7 +1528,7 @@ function renderSwiftCatalogHelpers(): string {
     '      let title = item["title"] as? String,',
     '      let value = item["value"],',
     "      let valueData = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]),",
-    "      let itemData = try? JSONSerialization.data(withJSONObject: item, options: [.sortedKeys])",
+    '      let itemData = try? JSONSerialization.data(withJSONObject: item.filter { $0.key != "expiresAt" }, options: [.sortedKeys])',
     "    else {",
     "      return nil",
     "    }",
@@ -1535,12 +1542,119 @@ function renderSwiftCatalogHelpers(): string {
     '      hideInSpotlight: (item["hideInSpotlight"] as? Bool) ?? false,',
     "      fingerprint: String(decoding: itemData, as: UTF8.self),",
     '      transferText: item["transferText"] as? String,',
-    '      transferURL: item["transferUrl"] as? String',
+    '      transferURL: item["transferUrl"] as? String,',
+    '      expiresAt: (item["expiresAt"] as? NSNumber)?.doubleValue',
     "    )",
     "  }",
     "}",
     "",
   ].join("\n");
+}
+
+/** Swift that fills `{title}`, `{subtitle}` and `{value.path}` placeholders; returns nil when one has no value. */
+function renderSwiftTemplateHelper(): string {
+  return [
+    "private func reactNativeAppIntentsFillTemplate(",
+    "  _ template: String,",
+    "  title: String,",
+    "  subtitle: String?,",
+    "  jsonValue: String",
+    ") -> String? {",
+    "  let root = try? JSONSerialization.jsonObject(with: Data(jsonValue.utf8), options: [.fragmentsAllowed])",
+    '  var result = ""',
+    "  var rest = Substring(template)",
+    "",
+    '  while let open = rest.firstIndex(of: "{") {',
+    "    result.append(contentsOf: rest[rest.startIndex..<open])",
+    "    let afterOpen = rest.index(after: open)",
+    '    guard let close = rest[afterOpen...].firstIndex(of: "}") else {',
+    "      result.append(contentsOf: rest[open...])",
+    "      return result",
+    "    }",
+    "",
+    "    let key = String(rest[afterOpen..<close])",
+    "    let replacement: String?",
+    "",
+    "    switch key {",
+    '    case "title":',
+    "      replacement = title",
+    '    case "subtitle":',
+    "      replacement = subtitle",
+    "    default:",
+    '      var node: Any? = key.hasPrefix("value.") ? root : nil',
+    '      for part in key.dropFirst("value.".count).split(separator: ".") {',
+    "        node = (node as? [String: Any])?[String(part)]",
+    "      }",
+    "",
+    "      if let text = node as? String {",
+    "        replacement = text",
+    "      } else if let number = node as? NSNumber {",
+    '        replacement = CFGetTypeID(number) == CFBooleanGetTypeID() ? (number.boolValue ? "true" : "false") : number.stringValue',
+    "      } else {",
+    "        replacement = nil",
+    "      }",
+    "    }",
+    "",
+    "    guard let replacement else {",
+    "      return nil",
+    "    }",
+    "",
+    "    result.append(replacement)",
+    "    rest = rest[rest.index(after: close)...]",
+    "  }",
+    "",
+    "  result.append(contentsOf: rest)",
+    "  return result",
+    "}",
+    "",
+  ].join("\n");
+}
+
+function renderSwiftFromEntityPerform(
+  intent: NormalizedIntentMetadata,
+  fromEntity: NormalizedIOSFromEntityResponseMetadata,
+  rawFromEntity: IOSAppIntentFromEntityResponse,
+  parameterDeclarationNames: ReadonlyMap<string, string>,
+  strings: LocalizableStringTable,
+): string[] {
+  const key = `intent.${intent.id}.fromEntity`;
+  const resolveText = (expression: string) =>
+    expression.startsWith('"') ? expression : `String(localized: ${expression})`;
+  let entryExpression = `"${escapeSwiftString((fromEntity.entry as { id: string }).id ?? "")}"`;
+
+  if ("param" in fromEntity.entry) {
+    const definition = intent.intent.params[fromEntity.entry.param] as AnyParameterDefinition;
+    const name = `self.${parameterDeclarationNames.get(fromEntity.entry.param) ?? fromEntity.entry.param}`;
+
+    entryExpression =
+      definition.kind === "entity"
+        ? `${name}${definition.optional ? "?" : ""}.id${definition.optional ? ' ?? ""' : ""}`
+        : `${name}${definition.optional ? ' ?? ""' : ""}`;
+  }
+
+  return [
+    `    let entryId: String = ${entryExpression}`,
+    "    let now = Date().timeIntervalSince1970 * 1000",
+    `    if let record = ${getSwiftEntityCatalogTypeName(fromEntity.entityId)}.record(for: entryId),`,
+    "      (record.expiresAt ?? .infinity) > now,",
+    `      let text = reactNativeAppIntentsFillTemplate(${resolveText(
+      strings.swiftExpression(
+        `${key}.template`,
+        rawFromEntity.template,
+        fromEntity.template,
+        `Siri reply for the "${intent.id}" App Intent when published data is available. {title}, {subtitle} and {value.path} are replaced.`,
+      ),
+    )}, title: record.title, subtitle: record.subtitle, jsonValue: record.jsonValue) {`,
+    "      return .result(dialog: IntentDialog(LocalizedStringResource(stringLiteral: text)))",
+    "    }",
+    "",
+    `    return .result(dialog: IntentDialog(${strings.swiftExpression(
+      `${key}.fallback`,
+      rawFromEntity.fallback,
+      fromEntity.fallback,
+      `Siri reply for the "${intent.id}" App Intent when published data is missing or expired.`,
+    )}))`,
+  ];
 }
 
 function renderSwiftBridge(
@@ -2113,6 +2227,10 @@ function renderSwift(
     );
   }
 
+  if (intentMetadata.some((intent) => intent.ios?.appIntent?.response?.fromEntity)) {
+    declarations.push(renderSwiftTemplateHelper());
+  }
+
   for (const entity of entityMetadata) {
     declarations.push(
       entity.catalog === "runtime"
@@ -2171,6 +2289,20 @@ function renderSwift(
             "    let payloadString = try reactNativeAppIntentsJSONString(payload)",
           ];
     const dialog = intent.ios?.appIntent?.response?.dialog;
+    const fromEntity = intent.ios?.appIntent?.response?.fromEntity;
+    const fromEntityPerform = fromEntity
+      ? renderSwiftFromEntityPerform(
+          intent,
+          fromEntity,
+          intent.intent.ios!.appIntent!.response!.fromEntity!,
+          new Map(
+            renderableParameters
+              .filter((parameter) => parameter.path.length === 1)
+              .map((parameter) => [parameter.path[0]!, parameter.declarationName]),
+          ),
+          strings,
+        )
+      : undefined;
 
     declarations.push(
       "@available(iOS 16.0, *)",
@@ -2193,35 +2325,37 @@ function renderSwift(
       "",
       ...renderSwiftParameterSummary(intent, renderableParameters),
       ...(parameters.length === 0 ? [] : parameters.flatMap((parameter) => [parameter, ""])),
-      `  func perform() async throws -> some ${dialog ? "IntentResult & ProvidesDialog" : "IntentResult"} {`,
+      `  func perform() async throws -> some ${dialog || fromEntity ? "IntentResult & ProvidesDialog" : "IntentResult"} {`,
       ...renderSwiftConfirmationLines(intent, flattenedParametersByPath, strings),
-      ...payloadBuilderLines,
-      "    var components = URLComponents()",
-      `    components.scheme = "${escapeSwiftString(scheme)}"`,
-      '    components.host = "app-intents"',
-      `    components.path = "/${escapeSwiftString(intent.id)}"`,
-      "    components.queryItems = [",
-      '      URLQueryItem(name: "payload", value: payloadString),',
-      '      URLQueryItem(name: "invocationId", value: UUID().uuidString),',
-      "    ]",
-      "",
-      "    guard let url = components.url else {",
-      "      throw NSError(",
-      '        domain: "ReactNativeAppIntents",',
-      "        code: 1,",
-      '        userInfo: [NSLocalizedDescriptionKey: "Could not create app-intents URL."]',
-      "      )",
-      "    }",
-      "",
-      "    enqueueReactNativeAppIntentURL(url)",
-      dialog
-        ? `    return .result(dialog: IntentDialog(${strings.swiftExpression(
-            `intent.${intent.id}.dialog`,
-            intent.intent.ios?.appIntent?.response?.dialog,
-            dialog,
-            `Siri dialog spoken after the "${intent.id}" App Intent runs.`,
-          )}))`
-        : "    return .result()",
+      ...(fromEntityPerform ?? [
+        ...payloadBuilderLines,
+        "    var components = URLComponents()",
+        `    components.scheme = "${escapeSwiftString(scheme)}"`,
+        '    components.host = "app-intents"',
+        `    components.path = "/${escapeSwiftString(intent.id)}"`,
+        "    components.queryItems = [",
+        '      URLQueryItem(name: "payload", value: payloadString),',
+        '      URLQueryItem(name: "invocationId", value: UUID().uuidString),',
+        "    ]",
+        "",
+        "    guard let url = components.url else {",
+        "      throw NSError(",
+        '        domain: "ReactNativeAppIntents",',
+        "        code: 1,",
+        '        userInfo: [NSLocalizedDescriptionKey: "Could not create app-intents URL."]',
+        "      )",
+        "    }",
+        "",
+        "    enqueueReactNativeAppIntentURL(url)",
+        dialog
+          ? `    return .result(dialog: IntentDialog(${strings.swiftExpression(
+              `intent.${intent.id}.dialog`,
+              intent.intent.ios?.appIntent?.response?.dialog,
+              dialog,
+              `Siri dialog spoken after the "${intent.id}" App Intent runs.`,
+            )}))`
+          : "    return .result()",
+      ]),
       "  }",
       "}",
       "",

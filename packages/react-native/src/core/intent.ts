@@ -1,3 +1,4 @@
+import type { EntityDefinition } from "./entity.js";
 import type { AnyParameterDefinition, InferParams, LocalizedText } from "./schema.js";
 
 export interface ShortcutIcon {
@@ -58,7 +59,28 @@ export interface IntentBehavior {
   opensAppToForeground?: boolean;
 }
 
+/**
+ * Builds the spoken reply from a runtime entity's last published entry, without starting JS.
+ *
+ * Placeholders in `template`: `{title}`, `{subtitle}` and `{value.path}` (a string, int, number or
+ * bool field of the entity schema). Values are spoken as published, so format numbers and dates
+ * before `setEntities`. The entry is read from the shared app-group defaults, so anything published
+ * can be spoken while the device is locked.
+ */
+export interface IOSAppIntentFromEntityResponse {
+  /** Runtime entity (`catalog: "runtime"`) whose published entry is spoken. */
+  entity: EntityDefinition<any>;
+  /** Which entry to read: a fixed id, or the name of an intent parameter (string, or an entity param of this entity) holding the id. */
+  entry: { id: string } | { param: string };
+  /** Reply spoken when the entry is found and not expired. */
+  template: LocalizedText;
+  /** Reply spoken when the entry is missing or its `expiresAt` has passed. */
+  fallback: LocalizedText;
+}
+
 export interface IOSAppIntentResponseOptions {
+  /** Reply built from a runtime entity's published entry. Define this only for background iOS App Intents; it cannot be combined with `dialog`. */
+  fromEntity?: IOSAppIntentFromEntityResponse;
   /** Static dialog returned by the generated iOS App Intent. Define this only for background iOS App Intents; omit it when `behavior.opensAppToForeground` is `true` or when targeting Android-only flows. */
   dialog?: LocalizedText;
 }

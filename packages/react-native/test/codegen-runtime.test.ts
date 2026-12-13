@@ -7,6 +7,7 @@ import {
   collectProjectLocales,
   defineEntity,
   defineIntent,
+  normalizeIntentDefinitions,
   normalizeReferencedEntities,
   p,
 } from "../src/core/index.js";
@@ -368,4 +369,100 @@ test("a relative transfer url in the inventory is rejected", () => {
   });
 
   assert.throws(() => normalizeReferencedEntities([], {}, [bad]), /must return an absolute URL/);
+});
+
+const fromEntityIntent = (response: string, extra = ""): string[] => [
+  "export const orderEta = defineIntent({",
+  '  id: "orderEta",',
+  '  title: "Order ETA",',
+  `  params: { ${extra} },`,
+  `  ios: { appIntent: { response: { ${response} } } },`,
+  "});",
+];
+
+const publishedEntity: string[] = [
+  importLine,
+  "const eta = defineEntity({",
+  '  id: "eta",',
+  '  catalog: "runtime",',
+  "  schema: p.object({ minutes: p.string(), driver: p.object({ name: p.string() }), live: p.bool() }),",
+  "  identifier: (o) => o.minutes,",
+  "  displayRepresentation: (o) => ({ title: o.minutes }),",
+  "});",
+  "",
+];
+
+test("fromEntity speaks the template or the fallback from the published entry", async () => {
+  const swift = await generateSwift([
+    ...publishedEntity,
+    ...fromEntityIntent(
+      'fromEntity: { entity: eta, entry: { id: "current" }, template: { en: "Arriving in {value.minutes} min, {title}", fr: "Arrivée dans {value.minutes} min" }, fallback: "No ETA yet." }',
+    ),
+    "",
+    "export const orderEtaFor = defineIntent({",
+    '  id: "orderEtaFor",',
+    '  title: "Order ETA for",',
+    "  params: { orderId: p.string({ optional: true }) },",
+    '  ios: { appIntent: { response: { fromEntity: { entity: eta, entry: { param: "orderId" }, template: "{value.driver.name} is {value.live}", fallback: { en: "Unknown.", fr: "Inconnu." } } } } },',
+    "});",
+  ]);
+
+  assert.equal(swift, await readFixture("published-answers.swift", swift));
+  assert.match(swift, /EtaEntityCatalog\.record\(for: entryId\)/);
+  assert.match(swift, /item\.filter \{ \$0\.key != "expiresAt" \}/);
+  assert.match(swift, /\(record\.expiresAt \?\? \.infinity\) > now/);
+});
+
+test("fromEntity rejects bad entries, placeholders and combinations", async () => {
+  const entity = defineEntity({
+    id: "eta",
+    catalog: "runtime",
+    schema: p.object({ minutes: p.string(), driver: p.object({ name: p.string() }) }),
+    identifier: (o) => o.minutes,
+    displayRepresentation: (o) => ({ title: o.minutes }),
+  });
+  const check = (
+    fromEntity: Record<string, unknown>,
+    pattern: RegExp,
+    extra: Record<string, unknown> = {},
+  ) =>
+    assert.throws(
+      () =>
+        normalizeIntentDefinitions([
+          defineIntent({
+            id: "eta",
+            title: "ETA",
+            params: { orderId: p.int() },
+            ios: { appIntent: { response: { fromEntity: fromEntity as never } } },
+            ...extra,
+          }),
+        ]),
+      pattern,
+    );
+  const base = { entity, entry: { id: "x" }, template: "{title}", fallback: "none" };
+
+  check({ ...base, entry: {} }, /needs exactly one of/);
+  check({ ...base, entry: { id: "x", param: "orderId" } }, /needs exactly one of/);
+  check({ ...base, entry: { param: "orderId" } }, /must name a string parameter/);
+  check({ ...base, entry: { param: "nope" } }, /must name a string parameter/);
+  check({ ...base, template: "{value.nope}" }, /does not match a field/);
+  check({ ...base, template: "{value.driver}" }, /must point at a string, int, number or bool/);
+  check({ ...base, template: { en: "{title}", fr: "{other}" } }, /unknown placeholder "\{other\}"/);
+  check({ ...base, fallback: undefined }, /fallback is required/);
+  check({ ...base, entity: { ...entity, catalog: "static" } }, /must use catalog: "runtime"/);
+  check(base, /cannot be combined with behavior\.opensAppToForeground/, {
+    behavior: { opensAppToForeground: true },
+  });
+  assert.throws(
+    () =>
+      normalizeIntentDefinitions([
+        defineIntent({
+          id: "eta",
+          title: "ETA",
+          params: {},
+          ios: { appIntent: { response: { dialog: "Hi", fromEntity: base } } },
+        }),
+      ]),
+    /cannot be combined with response\.dialog/,
+  );
 });
