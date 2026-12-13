@@ -4,7 +4,7 @@ All notable changes to this package are documented here.
 
 Entries before 0.2.5 were reconstructed from git history after the fact and may be incomplete.
 
-## Unreleased
+## 0.3.0-beta.2
 
 ### Added
 
@@ -17,6 +17,10 @@ Entries before 0.2.5 were reconstructed from git history after the fact and may 
   `useOnscreenEntity` works without a placeholder intent. Refs #12.
 - `app-intents generate` finds `.mts`, `.cts`, `.mjs`, `.cjs` and `.js` configs without `--config`,
   like the Expo plugin does. Refs #12.
+
+### Changed
+
+- Two exported entities with the same id now fail codegen, even when no intent references them.
 
 ## 0.3.0-beta.1
 
