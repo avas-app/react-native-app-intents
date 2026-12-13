@@ -64,6 +64,7 @@ private struct ReactNativeAppIntentsCatalogEntry {
   let fingerprint: String
   let transferText: String?
   let transferURL: String?
+  let expiresAt: Double?
 }
 
 private final class ReactNativeAppIntentsCatalogCache: @unchecked Sendable {
@@ -105,7 +106,7 @@ private func reactNativeAppIntentsParseCatalog(_ json: String) -> [ReactNativeAp
       let title = item["title"] as? String,
       let value = item["value"],
       let valueData = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]),
-      let itemData = try? JSONSerialization.data(withJSONObject: item, options: [.sortedKeys])
+      let itemData = try? JSONSerialization.data(withJSONObject: item.filter { $0.key != "expiresAt" }, options: [.sortedKeys])
     else {
       return nil
     }
@@ -119,7 +120,8 @@ private func reactNativeAppIntentsParseCatalog(_ json: String) -> [ReactNativeAp
       hideInSpotlight: (item["hideInSpotlight"] as? Bool) ?? false,
       fingerprint: String(decoding: itemData, as: UTF8.self),
       transferText: item["transferText"] as? String,
-      transferURL: item["transferUrl"] as? String
+      transferURL: item["transferUrl"] as? String,
+      expiresAt: (item["expiresAt"] as? NSNumber)?.doubleValue
     )
   }
 }
@@ -166,6 +168,7 @@ private struct OrderEntityRecord {
   let synonyms: [String]
   let transferText: String?
   let transferURL: String?
+  let expiresAt: Double?
 
   init(
     id: String,
@@ -177,7 +180,8 @@ private struct OrderEntityRecord {
     subtitle: String?,
     fingerprint: String,
     transferText: String?,
-    transferURL: String?
+    transferURL: String?,
+    expiresAt: Double? = nil
   ) {
     self.id = id
     self.displayRepresentation = displayRepresentation
@@ -190,6 +194,7 @@ private struct OrderEntityRecord {
     self.fingerprint = fingerprint
     self.transferText = transferText
     self.transferURL = transferURL
+    self.expiresAt = expiresAt
   }
 
   init(entry: ReactNativeAppIntentsCatalogEntry) {
@@ -207,6 +212,7 @@ private struct OrderEntityRecord {
     self.fingerprint = entry.fingerprint
     self.transferText = entry.transferText
     self.transferURL = entry.transferURL
+    self.expiresAt = entry.expiresAt
   }
 }
 
@@ -279,7 +285,7 @@ private enum OrderEntityCatalog {
 
 @available(iOS 18.0, *)
 extension OrderEntityCatalog {
-  static func syncSpotlight(rebuild: Bool, generation: Int) async throws {
+  static func syncSpotlight(rebuild: Bool, full: Bool, generation: Int) async throws {
     let defaults = reactNativeAppIntentsUserDefaults()
     let index = CSSearchableIndex.default()
     let visible = records.filter { !$0.hideInSpotlight }
@@ -303,10 +309,12 @@ extension OrderEntityCatalog {
       try await index.deleteAppEntities(identifiedBy: Array(removed), ofType: OrderAppEntity.self)
     }
 
-    // Re-index everything visible: the stored record can outlive the index (e.g. app group data after a reinstall).
-    if !visible.isEmpty {
+    // A launch or full sync re-indexes everything, since the stored record can outlive the index (e.g. after a reinstall); others index only new or changed entries.
+    let toIndex = full || rebuild ? visible : visible.filter { previous[$0.id] != $0.fingerprint }
+
+    if !toIndex.isEmpty {
       try ensureCurrent()
-      try await index.indexAppEntities(visible.map { OrderAppEntity(id: $0.id) }, priority: 0)
+      try await index.indexAppEntities(toIndex.map { OrderAppEntity(id: $0.id) }, priority: 0)
     }
 
     try ensureCurrent()
@@ -354,6 +362,7 @@ private struct PlainEntityRecord {
   let synonyms: [String]
   let transferText: String?
   let transferURL: String?
+  let expiresAt: Double?
 
   init(
     id: String,
@@ -365,7 +374,8 @@ private struct PlainEntityRecord {
     subtitle: String?,
     fingerprint: String,
     transferText: String?,
-    transferURL: String?
+    transferURL: String?,
+    expiresAt: Double? = nil
   ) {
     self.id = id
     self.displayRepresentation = displayRepresentation
@@ -378,6 +388,7 @@ private struct PlainEntityRecord {
     self.fingerprint = fingerprint
     self.transferText = transferText
     self.transferURL = transferURL
+    self.expiresAt = expiresAt
   }
 
   init(entry: ReactNativeAppIntentsCatalogEntry) {
@@ -395,6 +406,7 @@ private struct PlainEntityRecord {
     self.fingerprint = entry.fingerprint
     self.transferText = entry.transferText
     self.transferURL = entry.transferURL
+    self.expiresAt = entry.expiresAt
   }
 }
 
@@ -754,7 +766,7 @@ final class ReactNativeAppIntentsGeneratedBridge: NSObject {
       for id in ["order"] where entityId == nil || entityId == id {
         switch id {
         case "order":
-          try await OrderEntityCatalog.syncSpotlight(rebuild: rebuild || ReactNativeAppIntentsSyncState.takeRebuild(id, all: entityId == nil), generation: generation)
+          try await OrderEntityCatalog.syncSpotlight(rebuild: rebuild || ReactNativeAppIntentsSyncState.takeRebuild(id, all: entityId == nil), full: entityId == nil, generation: generation)
         default:
           break
         }

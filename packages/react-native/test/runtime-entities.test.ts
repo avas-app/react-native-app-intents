@@ -338,3 +338,31 @@ test("after a failed publish, setting the last good catalog again reaches native
 
   assert.equal(calls.filter((call) => call[0] === "set").length, 3);
 });
+
+test("expiresAt is stored as epoch ms, accepts a Date, and leaves the catalog otherwise alone", async () => {
+  const { native, store } = createNative();
+  const runtime = runtimeFor(native);
+  const entry = { id: "7", title: "Order 7", value: { orderNumber: "7" } };
+
+  await runtime.setEntities(order, [{ ...entry, expiresAt: 1_800_000_000_000 }]);
+  assert.equal(JSON.parse(store() ?? "")[0].expiresAt, 1_800_000_000_000);
+
+  await runtime.setEntities(order, [{ ...entry, expiresAt: new Date(1_800_000_001_000) }]);
+  assert.equal(JSON.parse(store() ?? "")[0].expiresAt, 1_800_000_001_000);
+  assert.equal((await runtime.getEntities(order))[0]?.expiresAt, 1_800_000_001_000);
+
+  await runtime.setEntities(order, [entry]);
+  assert.equal("expiresAt" in JSON.parse(store() ?? "")[0], false);
+});
+
+test("setEntities rejects an expiresAt that is not a finite time", async () => {
+  const runtime = runtimeFor(createNative().native);
+  const entry = { id: "7", title: "Order 7", value: { orderNumber: "7" } };
+
+  for (const expiresAt of [Number.NaN, new Date("nope"), "soon" as unknown as number]) {
+    await assert.rejects(
+      runtime.setEntities(order, [{ ...entry, expiresAt }]),
+      /entry "7": expiresAt must be epoch milliseconds or a valid Date/,
+    );
+  }
+});

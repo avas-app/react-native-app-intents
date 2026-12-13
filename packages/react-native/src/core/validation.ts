@@ -21,6 +21,7 @@ import type {
   AndroidAppActionFulfillment,
   AndroidAppActionInventoryStrategy,
   AppShortcutSurfaceOptions,
+  IOSAppIntentFromEntityResponse,
   IOSAppIntentResponseOptions,
   IntentBehavior,
   IntentDefinition,
@@ -196,8 +197,16 @@ export interface NormalizedAndroidIntentMetadata {
   appFunction?: NormalizedAndroidAppFunctionMetadata;
 }
 
+export interface NormalizedIOSFromEntityResponseMetadata {
+  entityId: string;
+  entry: { id: string } | { param: string };
+  template: string;
+  fallback: string;
+}
+
 export interface NormalizedIOSAppIntentResponseMetadata {
   dialog?: string;
+  fromEntity?: NormalizedIOSFromEntityResponseMetadata;
 }
 
 export interface NormalizedIOSAppIntentConfirmationMetadata {
@@ -838,18 +847,158 @@ function normalizeAndroidMetadata(
   return Object.keys(metadata).length > 0 ? metadata : undefined;
 }
 
-function normalizeIOSResponseMetadata(
-  response: IOSAppIntentResponseOptions | undefined,
-  defaultLocale: string,
-): NormalizedIOSAppIntentResponseMetadata | undefined {
-  const dialog = resolveLocalizedText(response?.dialog, undefined, { defaultLocale });
+/** Placeholders a `fromEntity` template may use: `{title}` and `{value.path}` to a required scalar field. */
+function describeFromEntityPlaceholderIssue(
+  entity: EntityDefinition<any>,
+  placeholder: string,
+): string | undefined {
+  if (placeholder === "title") {
+    return undefined;
+  }
 
-  if (!dialog) {
+  if (placeholder === "subtitle") {
+    return `"{subtitle}" can be absent and would make the whole reply fall back; use {title} or {value.path}`;
+  }
+
+  if (!placeholder.startsWith("value.")) {
+    return `unknown placeholder "{${placeholder}}"; use {title} or {value.path}`;
+  }
+
+  let current: AnyParameterDefinition = entity.schema;
+
+  for (const key of placeholder.slice("value.".length).split(".")) {
+    if (current.kind !== "object" || !Object.hasOwn(current.fields, key)) {
+      return `placeholder "{${placeholder}}" does not match a field of entity "${entity.id}"`;
+    }
+
+    current = current.fields[key] as AnyParameterDefinition;
+
+    if (current.optional) {
+      return `placeholder "{${placeholder}}" points at an optional field that can be absent and would make the whole reply fall back; make the field required`;
+    }
+  }
+
+  if (!["string", "int", "number", "bool"].includes(current.kind)) {
+    return `placeholder "{${placeholder}}" must point at a string, int, number or bool field, not "${current.kind}"`;
+  }
+
+  return undefined;
+}
+
+function normalizeFromEntityResponse(
+  intent: IntentDefinition<any>,
+  fromEntity: IOSAppIntentFromEntityResponse,
+  scope: IssueScope,
+  issues: AppIntentsIssue[],
+  defaultLocale: string,
+): NormalizedIOSFromEntityResponseMetadata | undefined {
+  const entity = fromEntity.entity;
+  const entry = fromEntity.entry as { id?: unknown; param?: unknown } | undefined;
+  const before = issues.length;
+
+  if (entity?.kind !== "entity") {
+    appendIssue(issues, scope, "ios.appIntent.response.fromEntity.entity must be an entity.");
+    return undefined;
+  }
+
+  if (entity.catalog !== "runtime") {
+    appendIssue(
+      issues,
+      scope,
+      `ios.appIntent.response.fromEntity.entity "${entity.id}" must use catalog: "runtime".`,
+    );
+  }
+
+  const hasId = typeof entry?.id === "string" && entry.id !== "";
+  const hasParam = typeof entry?.param === "string" && entry.param !== "";
+
+  if (hasId === hasParam) {
+    appendIssue(
+      issues,
+      scope,
+      "ios.appIntent.response.fromEntity.entry needs exactly one of { id } or { param }.",
+    );
+  } else if (hasParam) {
+    const parameter = intent.params[entry!.param as string] as AnyParameterDefinition | undefined;
+
+    if (
+      !parameter ||
+      !(
+        parameter.kind === "string" ||
+        (parameter.kind === "entity" && parameter.entity.id === entity.id)
+      )
+    ) {
+      appendIssue(
+        issues,
+        scope,
+        `ios.appIntent.response.fromEntity.entry.param "${String(entry!.param)}" must name a string parameter or an "${entity.id}" entity parameter.`,
+      );
+    }
+  }
+
+  for (const [field, text] of [
+    ["template", fromEntity.template],
+    ["fallback", fromEntity.fallback],
+  ] as const) {
+    const variants = typeof text === "string" ? [text] : Object.values(text ?? {});
+
+    if (variants.length === 0 || variants.some((variant) => typeof variant !== "string")) {
+      appendIssue(issues, scope, `ios.appIntent.response.fromEntity.${field} is required.`);
+      continue;
+    }
+
+    if (field === "template") {
+      for (const variant of variants) {
+        for (const placeholder of collectTemplatePlaceholders(variant)) {
+          const issue = describeFromEntityPlaceholderIssue(entity, placeholder);
+
+          if (issue) {
+            appendIssue(issues, scope, `ios.appIntent.response.fromEntity.template: ${issue}.`);
+          }
+        }
+      }
+    }
+  }
+
+  if (issues.length > before) {
     return undefined;
   }
 
   return {
-    dialog,
+    entityId: entity.id,
+    entry: hasId ? { id: entry!.id as string } : { param: entry!.param as string },
+    template: resolveLocalizedText(fromEntity.template, undefined, { defaultLocale })!,
+    fallback: resolveLocalizedText(fromEntity.fallback, undefined, { defaultLocale })!,
+  };
+}
+
+function normalizeIOSResponseMetadata(
+  intent: IntentDefinition<any>,
+  response: IOSAppIntentResponseOptions | undefined,
+  scope: IssueScope,
+  issues: AppIntentsIssue[],
+  defaultLocale: string,
+): NormalizedIOSAppIntentResponseMetadata | undefined {
+  const dialog = resolveLocalizedText(response?.dialog, undefined, { defaultLocale });
+  const fromEntity = response?.fromEntity
+    ? normalizeFromEntityResponse(intent, response.fromEntity, scope, issues, defaultLocale)
+    : undefined;
+
+  if (dialog && response?.fromEntity) {
+    appendIssue(
+      issues,
+      scope,
+      "ios.appIntent.response.fromEntity cannot be combined with response.dialog.",
+    );
+  }
+
+  if (!dialog && !fromEntity) {
+    return undefined;
+  }
+
+  return {
+    ...(dialog ? { dialog } : {}),
+    ...(fromEntity ? { fromEntity } : {}),
   };
 }
 
@@ -873,7 +1022,13 @@ function normalizeIOSMetadata(
     return undefined;
   }
 
-  const response = normalizeIOSResponseMetadata(appIntent.response, defaultLocale);
+  const response = normalizeIOSResponseMetadata(
+    intent,
+    appIntent.response,
+    scope,
+    issues,
+    defaultLocale,
+  );
 
   if (response?.dialog && intent.behavior?.opensAppToForeground === true) {
     appendIssue(
@@ -884,6 +1039,14 @@ function normalizeIOSMetadata(
   }
 
   const confirmation = normalizeIOSConfirmation(intent, scope, issues, defaultLocale);
+
+  if (appIntent.response?.fromEntity && intent.behavior?.opensAppToForeground === true) {
+    appendIssue(
+      issues,
+      scope,
+      "ios.appIntent.response.fromEntity cannot be combined with behavior.opensAppToForeground.",
+    );
+  }
 
   return {
     appIntent: {
@@ -1455,6 +1618,25 @@ export function normalizeReferencedEntities<TIntents extends readonly IntentDefi
         }
       }
     }
+
+    const published = intent.ios?.appIntent?.response?.fromEntity?.entity;
+
+    if (published?.kind === "entity") {
+      const before = new Set(entitiesById.keys());
+
+      collectReferencedEntitiesFromParameter(
+        { kind: "entity", entity: published },
+        entitiesById,
+        scope,
+        issues,
+      );
+
+      for (const entityId of entitiesById.keys()) {
+        if (!before.has(entityId)) {
+          entityScopes.set(entityId, { ...scope, scopeId: entityId });
+        }
+      }
+    }
   }
 
   for (const entity of exportedEntities) {
@@ -1569,6 +1751,8 @@ export function collectProjectLocales(
     collectLocalizedTextLocales(intent.description, locales);
     collectLocalizedTextLocales(intent.ios?.appIntent?.response?.dialog, locales);
     collectLocalizedTextLocales(intent.ios?.appIntent?.confirmation?.prompt, locales);
+    collectLocalizedTextLocales(intent.ios?.appIntent?.response?.fromEntity?.template, locales);
+    collectLocalizedTextLocales(intent.ios?.appIntent?.response?.fromEntity?.fallback, locales);
     collectPhraseLocales(intent.phrases, locales);
 
     for (const definition of Object.values(intent.params) as AnyParameterDefinition[]) {

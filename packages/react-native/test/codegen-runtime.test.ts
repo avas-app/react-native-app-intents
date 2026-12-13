@@ -7,6 +7,7 @@ import {
   collectProjectLocales,
   defineEntity,
   defineIntent,
+  normalizeIntentDefinitions,
   normalizeReferencedEntities,
   p,
 } from "../src/core/index.js";
@@ -172,7 +173,7 @@ test("runtime + spotlight entities generate store-backed queries, IndexedEntity 
   assert.match(swift, /var target: OrderAppEntity/);
   assert.match(
     swift,
-    /if !visible\.isEmpty \{\n      try ensureCurrent\(\)\n      try await index\.indexAppEntities\(visible\.map \{ OrderAppEntity\(id: \$0\.id\) \}, priority: 0\)/,
+    /if !toIndex\.isEmpty \{\n      try ensureCurrent\(\)\n      try await index\.indexAppEntities\(toIndex\.map \{ OrderAppEntity\(id: \$0\.id\) \}, priority: 0\)/,
   );
   assert.doesNotMatch(swift, /let changed = visible/);
   assert.match(
@@ -368,4 +369,149 @@ test("a relative transfer url in the inventory is rejected", () => {
   });
 
   assert.throws(() => normalizeReferencedEntities([], {}, [bad]), /must return an absolute URL/);
+});
+
+const fromEntityIntent = (response: string, extra = ""): string[] => [
+  "export const orderEta = defineIntent({",
+  '  id: "orderEta",',
+  '  title: "Order ETA",',
+  `  params: { ${extra} },`,
+  `  ios: { appIntent: { response: { ${response} } } },`,
+  "});",
+];
+
+const publishedEntity: string[] = [
+  importLine,
+  "const eta = defineEntity({",
+  '  id: "eta",',
+  '  catalog: "runtime",',
+  "  schema: p.object({ minutes: p.string(), driver: p.object({ name: p.string() }), live: p.bool(), note: p.string({ optional: true }) }),",
+  "  identifier: (o) => o.minutes,",
+  "  displayRepresentation: (o) => ({ title: o.minutes }),",
+  "});",
+  "",
+];
+
+test("fromEntity speaks the template or the fallback from the published entry", async () => {
+  const swift = await generateSwift([
+    ...publishedEntity,
+    ...fromEntityIntent(
+      'fromEntity: { entity: eta, entry: { id: "current" }, template: { en: "Arriving in {value.minutes} min, {title}", fr: "Arrivée dans {value.minutes} min" }, fallback: "No ETA yet." }',
+    ),
+    "",
+    "export const orderEtaFor = defineIntent({",
+    '  id: "orderEtaFor",',
+    '  title: "Order ETA for",',
+    "  params: { orderId: p.string({ optional: true }) },",
+    '  ios: { appIntent: { response: { fromEntity: { entity: eta, entry: { param: "orderId" }, template: "{value.driver.name} is {value.live}", fallback: { en: "Unknown.", fr: "Inconnu." } } } } },',
+    "});",
+  ]);
+
+  assert.equal(swift, await readFixture("published-answers.swift", swift));
+  assert.match(swift, /EtaEntityCatalog\.record\(for: entryId\)/);
+  assert.match(swift, /item\.filter \{ \$0\.key != "expiresAt" \}/);
+  assert.match(swift, /\(record\.expiresAt \?\? \.infinity\) > now/);
+});
+
+test("fromEntity template filler mirrors the {{ }} escapes and spotlight skips unchanged entries", async () => {
+  const swift = await generateSwift([
+    importLine,
+    "const eta = defineEntity({",
+    '  id: "eta", catalog: "runtime", spotlight: { openIntent: "openEta" },',
+    "  schema: p.object({ minutes: p.string() }),",
+    "  identifier: (o) => o.minutes,",
+    "  displayRepresentation: (o) => ({ title: o.minutes }),",
+    "});",
+    "export const openEta = defineIntent({",
+    '  id: "openEta", title: "Open ETA", params: { eta: p.entity(eta, { default: { minutes: "1" } }) },',
+    "});",
+    ...fromEntityIntent(
+      'fromEntity: { entity: eta, entry: { id: "current" }, template: "{{literal}} {value.minutes}", fallback: "none" }',
+    ),
+  ]);
+
+  assert.match(swift, /chars\[index \+ 1\] == char/);
+  assert.doesNotMatch(swift, /subtitle: record\.subtitle/);
+  assert.match(swift, /syncSpotlight\(rebuild: Bool, full: Bool, generation: Int\)/);
+  assert.match(
+    swift,
+    /let toIndex = full \|\| rebuild \? visible : visible\.filter \{ previous\[\$0\.id\] != \$0\.fingerprint \}/,
+  );
+  assert.match(swift, /full: entityId == nil, generation: generation/);
+});
+
+test("fromEntity works together with confirmation and asks first", async () => {
+  const swift = await generateSwift([
+    ...publishedEntity,
+    "export const orderEta = defineIntent({",
+    '  id: "orderEta",',
+    '  title: "Order ETA",',
+    "  params: {},",
+    '  ios: { appIntent: { confirmation: { prompt: "Check the ETA?" }, response: { fromEntity: { entity: eta, entry: { id: "current" }, template: "{value.minutes} min", fallback: "No ETA yet." } } } },',
+    "});",
+  ]);
+
+  assert.equal(swift, await readFixture("published-answers-confirmation.swift", swift));
+  assert.ok(swift.indexOf("requestConfirmation") < swift.indexOf("let entryId"));
+  assert.match(swift, /some IntentResult & ProvidesDialog/);
+});
+
+test("fromEntity rejects bad entries, placeholders and combinations", async () => {
+  const entity = defineEntity({
+    id: "eta",
+    catalog: "runtime",
+    schema: p.object({
+      minutes: p.string(),
+      driver: p.object({ name: p.string() }),
+      note: p.string({ optional: true }),
+    }),
+    identifier: (o) => o.minutes,
+    displayRepresentation: (o) => ({ title: o.minutes }),
+  });
+  const check = (
+    fromEntity: Record<string, unknown>,
+    pattern: RegExp,
+    extra: Record<string, unknown> = {},
+  ) =>
+    assert.throws(
+      () =>
+        normalizeIntentDefinitions([
+          defineIntent({
+            id: "eta",
+            title: "ETA",
+            params: { orderId: p.int() },
+            ios: { appIntent: { response: { fromEntity: fromEntity as never } } },
+            ...extra,
+          }),
+        ]),
+      pattern,
+    );
+  const base = { entity, entry: { id: "x" }, template: "{title}", fallback: "none" };
+
+  check({ ...base, entry: {} }, /needs exactly one of/);
+  check({ ...base, entry: { id: "x", param: "orderId" } }, /needs exactly one of/);
+  check({ ...base, entry: { param: "orderId" } }, /must name a string parameter/);
+  check({ ...base, entry: { param: "nope" } }, /must name a string parameter/);
+  check({ ...base, template: "{value.nope}" }, /does not match a field/);
+  check({ ...base, template: "{value.driver}" }, /must point at a string, int, number or bool/);
+  check({ ...base, template: "Hi {subtitle}" }, /"\{subtitle\}" can be absent/);
+  check({ ...base, template: "{value.note}" }, /optional field that can be absent/);
+  check({ ...base, template: { en: "{title}", fr: "{other}" } }, /unknown placeholder "\{other\}"/);
+  check({ ...base, fallback: undefined }, /fallback is required/);
+  check({ ...base, entity: { ...entity, catalog: "static" } }, /must use catalog: "runtime"/);
+  check(base, /cannot be combined with behavior\.opensAppToForeground/, {
+    behavior: { opensAppToForeground: true },
+  });
+  assert.throws(
+    () =>
+      normalizeIntentDefinitions([
+        defineIntent({
+          id: "eta",
+          title: "ETA",
+          params: {},
+          ios: { appIntent: { response: { dialog: "Hi", fromEntity: base } } },
+        }),
+      ]),
+    /cannot be combined with response\.dialog/,
+  );
 });
