@@ -1,5 +1,10 @@
 import { ANDROID_APP_ACTION_CATALOG } from "./android-app-actions.js";
-import type { EntityDefinition, EntityDisplayRepresentation, EntityShape } from "./entity.js";
+import type {
+  EntityDefinition,
+  EntityDisplayRepresentation,
+  EntityShape,
+  EntitySpotlightOptions,
+} from "./entity.js";
 import {
   DEFAULT_LOCALE,
   collectLocalizedTextLocales,
@@ -132,10 +137,13 @@ export interface NormalizedEntityInventoryItem<
 export interface NormalizedEntityMetadata<
   TEntity extends EntityDefinition<any> = EntityDefinition<any>,
 > {
+  appFunctionQuery: boolean;
+  catalog: "static" | "runtime";
   entity: TEntity;
   id: string;
   inventory: readonly NormalizedEntityInventoryItem<TEntity>[];
   schema: TEntity["schema"];
+  spotlight?: { openIntentId: string };
   title: string;
 }
 
@@ -173,8 +181,14 @@ export interface NormalizedAndroidAppActionMetadata {
   inventoryStrategy: AndroidAppActionInventoryStrategy;
 }
 
+export interface NormalizedAndroidAppFunctionMetadata {
+  enabledByDefault: boolean;
+  result: "delivered";
+}
+
 export interface NormalizedAndroidIntentMetadata {
   appAction?: NormalizedAndroidAppActionMetadata;
+  appFunction?: NormalizedAndroidAppFunctionMetadata;
 }
 
 export interface NormalizedIOSAppIntentResponseMetadata {
@@ -196,7 +210,13 @@ interface IssueScope {
   location?: AppIntentsSourceLocation;
 }
 
-function appendIssue(issues: AppIntentsIssue[], scope: IssueScope, message: string): void {
+function appendIssue(
+  issues: AppIntentsIssue[],
+  scopeOrId: IssueScope | string,
+  message: string,
+): void {
+  const scope = typeof scopeOrId === "string" ? { scopeId: scopeOrId } : scopeOrId;
+
   issues.push({
     message,
     scopeId: scope.scopeId,
@@ -310,6 +330,83 @@ function serializeObjectParameterValue(
   }
 
   return serialized;
+}
+
+/**
+ * Checks a value against a parameter definition and returns the first problem, or `null` when it
+ * matches. Used for runtime entity catalog entries before they are stored.
+ */
+export function validateParameterValue(
+  definition: AnyParameterDefinition,
+  value: unknown,
+  path: string,
+): string | null {
+  if (value === undefined || value === null) {
+    return definition.optional === true ? null : `field "${path}" is required`;
+  }
+
+  switch (definition.kind) {
+    case "string":
+      return typeof value === "string" ? null : `field "${path}" must be a string`;
+    case "int":
+      return typeof value === "number" && Number.isInteger(value)
+        ? null
+        : `field "${path}" must be an integer`;
+    case "number":
+      return typeof value === "number" && Number.isFinite(value)
+        ? null
+        : `field "${path}" must be a number`;
+    case "bool":
+      return typeof value === "boolean" ? null : `field "${path}" must be a boolean`;
+    case "date":
+      return value instanceof Date && !Number.isNaN(value.getTime())
+        ? null
+        : `field "${path}" must be a Date`;
+    case "object": {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        return `field "${path}" must be an object`;
+      }
+
+      for (const [key, field] of Object.entries(definition.fields) as [
+        string,
+        AnyParameterDefinition,
+      ][]) {
+        const issue = validateParameterValue(
+          field,
+          (value as Record<string, unknown>)[key],
+          `${path}.${key}`,
+        );
+
+        if (issue) {
+          return issue;
+        }
+      }
+
+      return null;
+    }
+    case "entity": {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        return `field "${path}" must be an object`;
+      }
+
+      for (const [key, field] of Object.entries(definition.entity.schema.fields) as [
+        string,
+        AnyParameterDefinition,
+      ][]) {
+        const issue = validateParameterValue(
+          field,
+          (value as Record<string, unknown>)[key],
+          `${path}.${key}`,
+        );
+
+        if (issue) {
+          return issue;
+        }
+      }
+
+      return null;
+    }
+  }
 }
 
 function normalizeParameterMetadata(
@@ -537,33 +634,198 @@ function normalizeSurfaces(surfaces: IntentSurfaces | undefined): NormalizedInte
   };
 }
 
+const KOTLIN_HARD_KEYWORDS = new Set([
+  "as",
+  "break",
+  "class",
+  "continue",
+  "do",
+  "else",
+  "false",
+  "for",
+  "fun",
+  "if",
+  "in",
+  "interface",
+  "is",
+  "null",
+  "object",
+  "package",
+  "return",
+  "super",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "typealias",
+  "typeof",
+  "val",
+  "var",
+  "when",
+  "while",
+]);
+
+const KOTLIN_IDENTIFIER_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function isKotlinSafeName(name: string): boolean {
+  return KOTLIN_IDENTIFIER_PATTERN.test(name) && !KOTLIN_HARD_KEYWORDS.has(name);
+}
+
+function validateAndroidAppFunctionParameter(
+  definition: AnyParameterDefinition,
+  scopeId: string,
+  path: string,
+  issues: AppIntentsIssue[],
+): void {
+  switch (definition.kind) {
+    case "string":
+    case "int":
+    case "number":
+    case "bool":
+    case "date":
+      return;
+    case "object":
+      for (const [fieldName, field] of Object.entries(definition.fields) as [
+        string,
+        AnyParameterDefinition,
+      ][]) {
+        if (!isKotlinSafeName(fieldName)) {
+          appendIssue(
+            issues,
+            scopeId,
+            `Field "${path}.${fieldName}" is not a Kotlin-safe name for AppFunction codegen (reserved keyword or invalid identifier).`,
+          );
+        }
+
+        validateAndroidAppFunctionParameter(field, scopeId, `${path}.${fieldName}`, issues);
+      }
+
+      return;
+    case "entity":
+      for (const [fieldName, field] of Object.entries(definition.entity.schema.fields) as [
+        string,
+        AnyParameterDefinition,
+      ][]) {
+        if (!isKotlinSafeName(fieldName)) {
+          appendIssue(
+            issues,
+            definition.entity.id,
+            `Entity field "${fieldName}" is not a Kotlin-safe name for AppFunction codegen (reserved keyword or invalid identifier).`,
+          );
+        }
+
+        validateAndroidAppFunctionParameter(field, definition.entity.id, fieldName, issues);
+      }
+
+      return;
+    default:
+      appendIssue(
+        issues,
+        scopeId,
+        `Parameter "${path}" has a type AppFunction codegen does not support.`,
+      );
+  }
+}
+
+function validateAndroidAppFunctionDefaults(
+  scopeId: string,
+  intent: IntentDefinition<any>,
+  issues: AppIntentsIssue[],
+): void {
+  for (const [name, definition] of Object.entries(intent.params) as [
+    string,
+    AnyParameterDefinition,
+  ][]) {
+    if (!("default" in definition) || definition.default === undefined) {
+      continue;
+    }
+
+    const issue = validateParameterValue(definition, definition.default, name);
+
+    if (issue) {
+      appendIssue(issues, scopeId, `Default for parameter "${name}" is invalid: ${issue}.`);
+    }
+  }
+}
+
+function validateAndroidAppFunctionNames(
+  scopeId: string,
+  intent: IntentDefinition<any>,
+  issues: AppIntentsIssue[],
+): void {
+  if (!isKotlinSafeName(intent.id)) {
+    appendIssue(
+      issues,
+      scopeId,
+      `Intent id "${intent.id}" is not a Kotlin-safe function name for AppFunction codegen.`,
+    );
+  }
+
+  for (const [name, definition] of Object.entries(intent.params) as [
+    string,
+    AnyParameterDefinition,
+  ][]) {
+    if (!isKotlinSafeName(name)) {
+      appendIssue(
+        issues,
+        scopeId,
+        `Parameter "${name}" is not a Kotlin-safe name for AppFunction codegen (reserved keyword or invalid identifier).`,
+      );
+    }
+
+    validateAndroidAppFunctionParameter(definition, scopeId, name, issues);
+  }
+
+  validateAndroidAppFunctionDefaults(scopeId, intent, issues);
+}
+
 function normalizeAndroidMetadata(
   intent: IntentDefinition<any>,
   scope: IssueScope,
   issues: AppIntentsIssue[],
 ): NormalizedAndroidIntentMetadata | undefined {
   const appAction = intent.android?.appAction;
+  const appFunctionOption = intent.android?.appFunction;
   const capabilityName = appAction?.capability ?? intent.androidBii;
+  const metadata: NormalizedAndroidIntentMetadata = {};
 
-  if (!capabilityName) {
-    if (intent.surfaces?.assistant) {
-      appendIssue(
-        issues,
-        scope,
-        "surfaces.assistant no longer enables Android App Actions by itself. Configure android.appAction.",
-      );
-    }
-
-    return undefined;
-  }
-
-  return {
-    appAction: {
+  if (capabilityName) {
+    metadata.appAction = {
       capabilityName,
       fulfillment: appAction?.fulfillment ?? "deeplink",
       inventoryStrategy: appAction?.inventory?.strategy ?? "static",
-    },
-  };
+    };
+  } else if (intent.surfaces?.assistant) {
+    appendIssue(
+      issues,
+      scope,
+      "surfaces.assistant no longer enables Android App Actions by itself. Configure android.appAction.",
+    );
+  }
+
+  if (appFunctionOption !== undefined && appFunctionOption !== false) {
+    const options = typeof appFunctionOption === "object" ? appFunctionOption : {};
+
+    if (options.enabledByDefault !== undefined && typeof options.enabledByDefault !== "boolean") {
+      appendIssue(issues, scope, "android.appFunction.enabledByDefault must be a boolean.");
+    }
+
+    if (options.result !== undefined && options.result !== "delivered") {
+      appendIssue(
+        issues,
+        scope,
+        `android.appFunction.result must be "delivered", got "${String(options.result)}".`,
+      );
+    }
+
+    metadata.appFunction = {
+      enabledByDefault: options.enabledByDefault !== false,
+      result: "delivered",
+    };
+    validateAndroidAppFunctionNames(intent.id, intent, issues);
+  }
+
+  return Object.keys(metadata).length > 0 ? metadata : undefined;
 }
 
 function normalizeIOSResponseMetadata(
@@ -741,6 +1003,18 @@ function normalizeEntityIdentifier(
   }
 }
 
+function resolveSpotlightOpenIntentId(spotlight: EntitySpotlightOptions): string | undefined {
+  try {
+    const target =
+      typeof spotlight.openIntent === "function" ? spotlight.openIntent() : spotlight.openIntent;
+    const id = typeof target === "string" ? target : target?.id;
+
+    return typeof id === "string" && id.length > 0 ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function normalizeEntityDefinition<TEntity extends EntityDefinition<any>>(
   entity: TEntity,
   options: NormalizeOptions = {},
@@ -796,15 +1070,73 @@ export function normalizeEntityDefinition<TEntity extends EntityDefinition<any>>
     },
   );
 
+  const catalog = entity.catalog ?? "static";
+
+  if (catalog !== "static" && catalog !== "runtime") {
+    appendIssue(
+      issues,
+      entity.id,
+      `catalog must be "static" or "runtime", got "${String(catalog)}".`,
+    );
+  }
+
+  const openIntentId = entity.spotlight
+    ? resolveSpotlightOpenIntentId(entity.spotlight)
+    : undefined;
+
+  if (entity.spotlight) {
+    if (!openIntentId) {
+      appendIssue(
+        issues,
+        entity.id,
+        "spotlight.openIntent must be an intent id, an intent from defineIntent(), or a function returning one.",
+      );
+    }
+
+    if (catalog !== "runtime") {
+      appendIssue(issues, entity.id, 'spotlight requires catalog: "runtime".');
+    }
+  }
+
+  const appFunctionQuery = entity.android?.appFunctionQuery === true;
+
+  if (appFunctionQuery) {
+    if (catalog !== "runtime" && (!entity.inventory || entity.inventory.length === 0)) {
+      appendIssue(
+        issues,
+        entity.id,
+        'android.appFunctionQuery requires catalog: "runtime" or a static inventory.',
+      );
+    }
+
+    for (const [fieldName, field] of Object.entries(entity.schema.fields) as [
+      string,
+      AnyParameterDefinition,
+    ][]) {
+      if (!isKotlinSafeName(fieldName)) {
+        appendIssue(
+          issues,
+          entity.id,
+          `Entity field "${fieldName}" is not a Kotlin-safe name for AppFunction codegen (reserved keyword or invalid identifier).`,
+        );
+      }
+
+      validateAndroidAppFunctionParameter(field, entity.id, fieldName, issues);
+    }
+  }
+
   if (issues.length > 0) {
     throw new AppIntentsValidationError(issues);
   }
 
   return {
+    appFunctionQuery,
+    catalog,
     entity,
     id: entity.id,
     inventory,
     schema: entity.schema,
+    ...(openIntentId ? { spotlight: { openIntentId } } : {}),
     title: resolveLocalizedText(entity.title, entity.id, { defaultLocale }) ?? entity.id,
   };
 }
@@ -1036,7 +1368,7 @@ export function normalizeReferencedEntities<TIntents extends readonly IntentDefi
     throw new AppIntentsValidationError(issues);
   }
 
-  return [...entitiesById.values()].map((entity) => {
+  const normalized = [...entitiesById.values()].map((entity) => {
     const scope = entityScopes.get(entity.id);
     const sourceLocations = new Map(options.sourceLocations ?? []);
 
@@ -1046,6 +1378,42 @@ export function normalizeReferencedEntities<TIntents extends readonly IntentDefi
 
     return normalizeEntityDefinition(entity, { ...options, sourceLocations });
   });
+  const spotlightIssues: AppIntentsIssue[] = [];
+
+  for (const entity of normalized) {
+    if (!entity.spotlight) {
+      continue;
+    }
+
+    const openIntent = intents.find((intent) => intent.id === entity.spotlight?.openIntentId);
+
+    if (!openIntent) {
+      appendIssue(
+        spotlightIssues,
+        entityScopes.get(entity.id) ?? entity.id,
+        `spotlight.openIntent "${entity.spotlight.openIntentId}" is not one of the configured intents.`,
+      );
+      continue;
+    }
+
+    const entityParams = Object.values(
+      openIntent.params as Record<string, AnyParameterDefinition>,
+    ).filter((definition) => definition.kind === "entity" && definition.entity.id === entity.id);
+
+    if (entityParams.length !== 1 || entityParams[0]?.optional === true) {
+      appendIssue(
+        spotlightIssues,
+        entityScopes.get(entity.id) ?? entity.id,
+        `spotlight.openIntent "${openIntent.id}" must take exactly one required parameter of this entity.`,
+      );
+    }
+  }
+
+  if (spotlightIssues.length > 0) {
+    throw new AppIntentsValidationError(spotlightIssues);
+  }
+
+  return normalized;
 }
 
 /**

@@ -26,7 +26,10 @@ buildscript {
 }
 
 apply plugin: "com.android.library"
-apply plugin: "kotlin-android"
+// AGP 9+ registers the `kotlin` extension itself; applying the plugin again fails.
+if (project.extensions.findByName('kotlin') == null) {
+  apply plugin: "kotlin-android"
+}
 
 android {
   namespace "com.reactnativeappintents"

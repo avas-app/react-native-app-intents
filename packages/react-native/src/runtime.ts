@@ -1,6 +1,9 @@
+import { validateParameterValue } from "./core/index.js";
 import type {
   AnyParameterDefinition,
   DynamicShortcutIcon,
+  EntityDefinition,
+  InferParameterValue,
   IntentDefinition,
   LocalizedText,
   ParamsOf,
@@ -61,8 +64,18 @@ export interface CreateAppIntentsRuntimeOptions<TIntents extends IntentTuple> {
   defaultLocale?: string;
 }
 
-const INITIAL_NATIVE_URL_POLL_ATTEMPTS = 240;
-const INITIAL_NATIVE_URL_POLL_INTERVAL_MS = 250;
+const SEEN_INVOCATION_LIMIT = 100;
+
+function getInvocationId(url: string): string | null {
+  const queryStart = url.indexOf("?");
+
+  return queryStart < 0 ? null : new URLSearchParams(url.slice(queryStart + 1)).get("invocationId");
+}
+
+interface QueuedEvent<TIntents extends IntentTuple> {
+  event: IntentEventUnion<TIntents>;
+  invocationId: string | null;
+}
 
 interface RuntimeContext<TIntents extends IntentTuple> {
   scheme: string;
@@ -118,6 +131,7 @@ function getDefaultLinking(providedNativeModule?: AppIntentsNativeModule): Linki
       ): { remove(): void };
     };
     Linking: LinkingAdapter;
+    Platform?: { OS?: string };
     NativeModules: {
       ReactNativeAppIntents?: AppIntentsNativeModule;
     };
@@ -125,63 +139,155 @@ function getDefaultLinking(providedNativeModule?: AppIntentsNativeModule): Linki
   };
   const nativeModule = providedNativeModule ?? getReactNativeAppIntentsModule(reactNative);
   const nativeEmitter = nativeModule ? new reactNative.NativeEventEmitter(nativeModule) : null;
+  // With a pending list, native is the single source for app-intents runs; Linking carries a copy without the id.
+  const nativeOwnsIntents = Boolean(nativeModule?.getPendingIntentURLs);
+  // iOS openURL links never reach the native queue, so there Linking is their only copy.
+  const dropLinkingIntentUrls = nativeOwnsIntents && reactNative.Platform?.OS === "android";
+  const isIntentHostUrl = (url: string | null | undefined): boolean =>
+    typeof url === "string" && /^[^:/?#]+:\/\/app-intents(?:[/?#]|$)/.test(url);
+
+  const stripInvocationId = (url: string): string =>
+    url.replace(/([?&])invocationId=[^&#]*&?/, "$1").replace(/[?&]$/, "");
+  // iOS re-encodes the query when it appends the id (%3A comes back as ":"), so compare decoded urls.
+  const copyKey = (url: string): string => {
+    const stripped = stripInvocationId(url);
+
+    try {
+      return decodeURIComponent(stripped);
+    } catch {
+      return stripped;
+    }
+  };
+  // Native stores a recorded url before React forwards it to Linking, so a matching pending run means this Linking url is a copy.
+  // Native may already have delivered and acked the run, so also remember what it delivered.
+  const recentNativeUrls = new Map<string, number>();
+  const NATIVE_COPY_WINDOW_MS = 5000;
+  const noteNativeUrl = (url: string): void => {
+    const now = Date.now();
+
+    for (const [key, at] of recentNativeUrls) {
+      if (now - at > NATIVE_COPY_WINDOW_MS) {
+        recentNativeUrls.delete(key);
+      }
+    }
+
+    recentNativeUrls.set(copyKey(url), now);
+  };
+  const hasNativeCopy = async (url: string): Promise<boolean> => {
+    if (!nativeOwnsIntents || !isIntentHostUrl(url) || url.includes("invocationId=")) {
+      return false;
+    }
+
+    const key = copyKey(url);
+    const seenAt = recentNativeUrls.get(key);
+
+    if (seenAt !== undefined && Date.now() - seenAt <= NATIVE_COPY_WINDOW_MS) {
+      return true;
+    }
+
+    try {
+      const pending = (await nativeModule?.getPendingIntentURLs?.()) ?? [];
+
+      return pending.some((nativeUrl) => copyKey(nativeUrl) === key);
+    } catch {
+      return false;
+    }
+  };
+
+  // An old module pops one run per read; keep the first so getInitialURL and the listener both see it.
+  let oldModuleInitialUrl: Promise<string | null> | null = null;
+  const readOldModuleInitialUrl = (): Promise<string | null> => {
+    oldModuleInitialUrl ??= Promise.resolve(nativeModule?.getInitialIntentURL?.() ?? null);
+
+    return oldModuleInitialUrl;
+  };
+  let oldModuleInitialEmitted = false;
 
   return {
     addEventListener(_event, listener) {
       const subscriptions: { remove(): void }[] = [];
-      let pollTimeout: ReturnType<typeof setTimeout> | null = null;
-      let remainingPollAttempts = INITIAL_NATIVE_URL_POLL_ATTEMPTS;
-      const emitPendingNativeUrl = async (): Promise<void> => {
-        if (!nativeModule?.getInitialIntentURL) {
-          return;
-        }
+      const emitPendingNativeUrls = async (): Promise<void> => {
+        try {
+          if (nativeModule?.getPendingIntentURLs) {
+            for (const url of await nativeModule.getPendingIntentURLs()) {
+              noteNativeUrl(url);
+              listener({ url });
+            }
+          } else if (nativeModule?.getInitialIntentURL) {
+            const first = oldModuleInitialEmitted ? null : await readOldModuleInitialUrl();
+            oldModuleInitialEmitted = true;
 
-        const url = await nativeModule.getInitialIntentURL();
+            if (first) {
+              listener({ url: first });
+            }
 
-        if (url) {
-          listener({ url });
+            for (let url = await nativeModule.getInitialIntentURL(); url; ) {
+              listener({ url });
+              url = await nativeModule.getInitialIntentURL();
+            }
+          }
+        } catch {
+          // A failed read is retried on the next AppState "active".
         }
-      };
-      const schedulePendingNativeUrlPoll = (): void => {
-        if (remainingPollAttempts <= 0) {
-          return;
-        }
-
-        pollTimeout = setTimeout(() => {
-          remainingPollAttempts -= 1;
-          void emitPendingNativeUrl().finally(schedulePendingNativeUrlPoll);
-        }, INITIAL_NATIVE_URL_POLL_INTERVAL_MS);
       };
 
       if (nativeEmitter) {
-        subscriptions.push(nativeEmitter.addListener("appIntentUrl", listener));
+        subscriptions.push(
+          nativeEmitter.addListener("appIntentUrl", (event) => {
+            noteNativeUrl(event.url);
+            listener(event);
+          }),
+        );
       }
 
       subscriptions.push(
         reactNative.AppState.addEventListener("change", (state) => {
           if (state === "active") {
-            void emitPendingNativeUrl();
+            void emitPendingNativeUrls();
           }
         }),
       );
-      subscriptions.push(reactNative.Linking.addEventListener("url", listener));
-      void emitPendingNativeUrl();
-      schedulePendingNativeUrlPoll();
+      subscriptions.push(
+        reactNative.Linking.addEventListener("url", (event) => {
+          if (dropLinkingIntentUrls && isIntentHostUrl(event.url)) {
+            return;
+          }
+
+          if (nativeOwnsIntents && isIntentHostUrl(event.url)) {
+            void hasNativeCopy(event.url).then((isCopy) => {
+              if (!isCopy) {
+                listener(event);
+              }
+            });
+            return;
+          }
+
+          listener(event);
+        }),
+      );
+      void emitPendingNativeUrls();
 
       return {
         remove(): void {
-          if (pollTimeout) {
-            clearTimeout(pollTimeout);
-            pollTimeout = null;
-          }
-
           subscriptions.forEach((subscription) => subscription.remove());
         },
       };
     },
     async getInitialURL(): Promise<string | null> {
+      if (nativeOwnsIntents) {
+        const linkingUrl = await reactNative.Linking.getInitialURL();
+
+        if (!isIntentHostUrl(linkingUrl)) {
+          return linkingUrl;
+        }
+
+        return dropLinkingIntentUrls || (await hasNativeCopy(linkingUrl as string))
+          ? null
+          : linkingUrl;
+      }
+
       if (nativeModule?.getInitialIntentURL) {
-        const url = await nativeModule.getInitialIntentURL();
+        const url = await readOldModuleInitialUrl();
 
         if (url) {
           return url;
@@ -538,7 +644,295 @@ export function parseIntentUrl<TIntents extends IntentTuple>(
   } as IntentEventUnion<TIntents>;
 }
 
+export interface EntityCatalogEntry<TEntity extends EntityDefinition<any>> {
+  id: string;
+  title: string;
+  subtitle?: string;
+  synonyms?: readonly string[];
+  value: InferParameterValue<TEntity["schema"]>;
+  hideInSpotlight?: boolean;
+}
+
+interface StoredCatalogEntry {
+  id: string;
+  title: string;
+  subtitle?: string;
+  synonyms?: string[];
+  value: unknown;
+  hideInSpotlight?: boolean;
+}
+
+function normalizeCatalog(
+  entity: EntityDefinition<any>,
+  entries: readonly EntityCatalogEntry<any>[],
+): StoredCatalogEntry[] {
+  if (!Array.isArray(entries)) {
+    throw new TypeError(`setEntities(${entity.id}): entries must be an array`);
+  }
+
+  const seen = new Set<string>();
+
+  return entries.map((entry, index) => {
+    if (typeof entry?.id !== "string" || entry.id.trim() === "") {
+      throw new TypeError(`setEntities(${entity.id}): entry ${index} needs a non-empty id`);
+    }
+
+    if (typeof entry.title !== "string" || entry.title.trim() === "") {
+      throw new TypeError(`setEntities(${entity.id}): entry "${entry.id}" needs a non-empty title`);
+    }
+
+    if (seen.has(entry.id)) {
+      throw new TypeError(`setEntities(${entity.id}): duplicate id "${entry.id}"`);
+    }
+
+    seen.add(entry.id);
+
+    const issue = validateParameterValue(entity.schema, entry.value, "value");
+
+    if (issue) {
+      throw new TypeError(`setEntities(${entity.id}): entry "${entry.id}": ${issue}`);
+    }
+
+    const stored: StoredCatalogEntry = {
+      id: entry.id,
+      title: entry.title,
+      value: serializeParameterValue(entity.schema, entry.value) ?? {},
+    };
+
+    if (entry.subtitle !== undefined) {
+      stored.subtitle = entry.subtitle;
+    }
+
+    if (entry.synonyms !== undefined) {
+      stored.synonyms = [...entry.synonyms];
+    }
+
+    if (entry.hideInSpotlight !== undefined) {
+      stored.hideInSpotlight = entry.hideInSpotlight;
+    }
+
+    return stored;
+  });
+}
+
+function seedCatalog(entity: EntityDefinition<any>): StoredCatalogEntry[] {
+  return (entity.inventory ?? []).map((value) => {
+    const display = entity.displayRepresentation(value);
+    const stored: StoredCatalogEntry = {
+      id: entity.identifier(value),
+      title: display.title,
+      value: serializeParameterValue(entity.schema, value),
+    };
+
+    if (display.subtitle) {
+      stored.subtitle = display.subtitle;
+    }
+
+    return stored;
+  });
+}
+
+function parseStoredCatalog(json: string | null | undefined): StoredCatalogEntry[] | null {
+  if (!json) {
+    return null;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(json);
+
+    return Array.isArray(parsed) ? (parsed as StoredCatalogEntry[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function toPublicEntries(
+  entity: EntityDefinition<any>,
+  stored: readonly StoredCatalogEntry[],
+): EntityCatalogEntry<any>[] {
+  return stored.map((entry) => ({
+    ...entry,
+    value: deserializeParameterValue(entity.schema, entry.value),
+  })) as EntityCatalogEntry<any>[];
+}
+
+/** Sets or clears the entity Siri sees as on screen. Resolves as a no-op where native lacks support. */
+export async function setOnscreenEntity(
+  nativeModule: AppIntentsNativeModule,
+  entity: EntityDefinition<any> | null,
+  id: string | null | undefined,
+  token = "default",
+): Promise<void> {
+  const active = entity !== null && id !== null && id !== undefined && id !== "";
+
+  await nativeModule.setOnscreenEntity?.(token, active ? entity.id : null, active ? id : null);
+}
+
+let nextOnscreenToken = 0;
+
+function isIos(): boolean {
+  if (typeof require !== "function") {
+    return false;
+  }
+
+  try {
+    return (require("react-native") as { Platform?: { OS?: string } }).Platform?.OS === "ios";
+  } catch {
+    return false;
+  }
+}
+
+/** Tells Siri which entity the screen shows (iOS 18.2+). A null or undefined id clears it. */
+export function useOnscreenEntity(
+  entity: EntityDefinition<any>,
+  id: string | null | undefined,
+): void {
+  if (typeof require !== "function") {
+    return;
+  }
+
+  const { useEffect, useRef } = require("react") as {
+    useEffect(effect: () => void | (() => void), deps: readonly unknown[]): void;
+    useRef<T>(initial: T): { current: T };
+  };
+  const entityId = entity.id;
+  const tokenRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!isIos() || id === null || id === undefined || id === "") {
+      return;
+    }
+
+    const token = (tokenRef.current ??= `onscreen-${++nextOnscreenToken}`);
+    const nativeModule = getNativeModule();
+    const clear = (): void => {
+      void setOnscreenEntity(nativeModule, null, null, token).catch(() => {});
+    };
+
+    void setOnscreenEntity(
+      nativeModule,
+      { id: entityId } as EntityDefinition<any>,
+      id,
+      token,
+    ).catch(() => {});
+
+    return clear;
+  }, [entityId, id]);
+}
+
+/** Tags one native view with an entity and returns the cleanup that clears it with the saved tag. */
+export function bindEntityTag(
+  nativeModule: AppIntentsNativeModule,
+  reactTag: number,
+  entity: EntityDefinition<any>,
+  id: string,
+): () => void {
+  void Promise.resolve(nativeModule.setEntityTag?.(reactTag, entity.id, id)).catch(() => {});
+
+  return () => {
+    void Promise.resolve(nativeModule.setEntityTag?.(reactTag, null, null)).catch(() => {});
+  };
+}
+
+/** Tags a view so Siri knows it shows this entity (iOS 18.4+). The View needs collapsable={false}. */
+export function useAppEntityTag(
+  ref: { current: unknown },
+  entity: EntityDefinition<any>,
+  id: string | null | undefined,
+): void {
+  if (typeof require !== "function") {
+    return;
+  }
+
+  const { useEffect, useRef } = require("react") as {
+    useEffect(effect: () => void | (() => void), deps?: readonly unknown[]): void;
+    useRef<T>(initial: T): { current: T };
+  };
+  const entityId = entity.id;
+  const bound = useRef<{
+    target: unknown;
+    entityId: string;
+    id: string;
+    clear: () => void;
+  } | null>(null);
+
+  // Runs after every commit: ref.current can change or appear without entityId or id changing.
+  // useEffect, not useLayoutEffect: the native view is not mounted yet in a layout effect.
+  useEffect(() => {
+    const target = ref.current;
+    const active = isIos() && id !== null && id !== undefined && id !== "" && target != null;
+    const previous = bound.current;
+
+    if (
+      previous &&
+      active &&
+      previous.target === target &&
+      previous.entityId === entityId &&
+      previous.id === id
+    ) {
+      return;
+    }
+
+    if (previous) {
+      previous.clear();
+      bound.current = null;
+    }
+
+    if (!active) {
+      return;
+    }
+
+    // findNodeHandle loads the Paper renderer on RN 0.85 and crashes the new architecture, so read the Fabric tag first.
+    const fabricTag = (target as { __nativeTag?: unknown }).__nativeTag;
+    const reactTag =
+      typeof fabricTag === "number"
+        ? fabricTag
+        : (
+            require("react-native") as {
+              findNodeHandle(instance: unknown): number | null;
+            }
+          ).findNodeHandle(target);
+
+    if (reactTag === null || reactTag === undefined) {
+      return;
+    }
+
+    bound.current = {
+      target,
+      entityId,
+      id,
+      clear: bindEntityTag(
+        getNativeModule(),
+        reactTag,
+        { id: entityId } as EntityDefinition<any>,
+        id,
+      ),
+    };
+  });
+
+  useEffect(
+    () => () => {
+      bound.current?.clear();
+      bound.current = null;
+    },
+    [],
+  );
+}
+
 export interface AppIntentsRuntime<TIntents extends IntentTuple> {
+  getEntities<TEntity extends EntityDefinition<any>>(
+    entity: TEntity,
+  ): Promise<EntityCatalogEntry<TEntity>[]>;
+  reindexEntities(entity?: EntityDefinition<any>): Promise<void>;
+  /** Turns an Android AppFunction on or off at runtime. A no-op on iOS, web and below Android 16. */
+  setAppFunctionEnabled<TIntent extends TIntents[number]>(
+    intent: TIntent,
+    enabled: boolean,
+  ): Promise<void>;
+  setEntities<TEntity extends EntityDefinition<any>>(
+    entity: TEntity,
+    entries: readonly EntityCatalogEntry<TEntity>[],
+  ): Promise<void>;
   buildUrl<TIntent extends TIntents[number]>(intent: TIntent, params: ParamsOf<TIntent>): string;
   clearDonations(): Promise<void>;
   dispose(): void;
@@ -580,22 +974,103 @@ export function createAppIntentsRuntime<const TIntents extends IntentTuple>(
     Set<(event: IntentEventUnion<TIntents>) => MaybePromise>
   >();
   const initialUrlPromise = linking.getInitialURL();
-  let initialUrlHandled = false;
-  const pendingEvents: IntentEventUnion<TIntents>[] = [];
+  const pendingEvents: QueuedEvent<TIntents>[] = [];
   let flushingPendingEvents = false;
   let lastHandledUrl: string | null = null;
+  const seenInvocationIds = new Set<string>();
+  // Queued or running ids stay here unbounded until acked, so the bounded set can't evict them.
+  const liveInvocationIds = new Set<string>();
+
+  function isKnown(invocationId: string): boolean {
+    return seenInvocationIds.has(invocationId) || liveInvocationIds.has(invocationId);
+  }
+
+  function markSeen(invocationId: string | null): void {
+    if (!invocationId) {
+      return;
+    }
+
+    seenInvocationIds.add(invocationId);
+    liveInvocationIds.add(invocationId);
+
+    if (seenInvocationIds.size > SEEN_INVOCATION_LIMIT) {
+      const oldest = seenInvocationIds.values().next().value;
+
+      if (oldest !== undefined) {
+        seenInvocationIds.delete(oldest);
+      }
+    }
+  }
+
+  function acknowledge(invocationId: string | null): void {
+    if (!invocationId) {
+      return;
+    }
+
+    if (!nativeModule.acknowledgeIntent) {
+      liveInvocationIds.delete(invocationId);
+      return;
+    }
+
+    try {
+      void Promise.resolve(nativeModule.acknowledgeIntent(invocationId))
+        .catch(() => {})
+        .then(() => {
+          liveInvocationIds.delete(invocationId);
+        });
+    } catch {
+      // The run stays stored and is delivered again on the next launch.
+      liveInvocationIds.delete(invocationId);
+    }
+  }
+
+  // Last catalog JSON native accepted, per entity; a missing key means "not read yet".
+  const publishedCatalogs = new Map<string, StoredCatalogEntry[]>();
+  const catalogQueues = new Map<string, Promise<unknown>>();
+
+  async function currentCatalog(entity: EntityDefinition<any>): Promise<StoredCatalogEntry[]> {
+    const known = publishedCatalogs.get(entity.id);
+
+    if (known) {
+      return known;
+    }
+
+    let stored: StoredCatalogEntry[] | null = null;
+
+    try {
+      stored = parseStoredCatalog(await nativeModule.getEntityCatalog?.(entity.id));
+    } catch {
+      // An unreadable store falls back to the static seed.
+    }
+
+    return stored ?? seedCatalog(entity);
+  }
+
+  function queueCatalogWork<T>(entityId: string, work: () => Promise<T>): Promise<T> {
+    const run = (catalogQueues.get(entityId) ?? Promise.resolve()).then(work, work);
+    catalogQueues.set(
+      entityId,
+      run.catch(() => {}),
+    );
+
+    return run;
+  }
 
   function hasMatchingHandlers(event: IntentEventUnion<TIntents>): boolean {
     return anyIntentHandlers.size > 0 || (intentHandlers.get(event.id)?.size ?? 0) > 0;
   }
 
-  async function deliverEvent(event: IntentEventUnion<TIntents>): Promise<void> {
-    for (const handler of anyIntentHandlers) {
-      await handler(event);
-    }
+  async function deliverQueuedEvent(queued: QueuedEvent<TIntents>): Promise<void> {
+    try {
+      for (const handler of anyIntentHandlers) {
+        await handler(queued.event);
+      }
 
-    for (const handler of intentHandlers.get(event.id) ?? []) {
-      await handler(event);
+      for (const handler of intentHandlers.get(queued.event.id) ?? []) {
+        await handler(queued.event);
+      }
+    } finally {
+      acknowledge(queued.invocationId);
     }
   }
 
@@ -607,16 +1082,21 @@ export function createAppIntentsRuntime<const TIntents extends IntentTuple>(
     flushingPendingEvents = true;
 
     try {
-      const remainingEvents: IntentEventUnion<TIntents>[] = [];
+      const remainingEvents: QueuedEvent<TIntents>[] = [];
 
-      for (const event of pendingEvents.splice(0)) {
-        if (!hasMatchingHandlers(event)) {
-          remainingEvents.push(event);
+      for (const queued of pendingEvents.splice(0)) {
+        if (!hasMatchingHandlers(queued.event)) {
+          remainingEvents.push(queued);
           continue;
         }
 
-        lastHandledUrl = event.url;
-        await deliverEvent(event);
+        lastHandledUrl = queued.event.url;
+
+        try {
+          await deliverQueuedEvent(queued);
+        } catch (error) {
+          console.error(error);
+        }
       }
 
       pendingEvents.unshift(...remainingEvents);
@@ -626,29 +1106,36 @@ export function createAppIntentsRuntime<const TIntents extends IntentTuple>(
   }
 
   async function dispatch(url: string): Promise<void> {
-    const initialUrl = await initialUrlPromise;
+    await initialUrlPromise;
     const event = parseIntentUrl(context, url);
+    const invocationId = getInvocationId(url);
 
-    if (
-      !event ||
-      lastHandledUrl === url ||
-      pendingEvents.some((pendingEvent) => pendingEvent.url === url) ||
-      (!initialUrlHandled && initialUrl === url)
-    ) {
+    if (!event) {
       return;
     }
 
+    if (invocationId) {
+      if (isKnown(invocationId)) {
+        return;
+      }
+    } else if (lastHandledUrl === url || pendingEvents.some((queued) => queued.event.url === url)) {
+      return;
+    }
+
+    markSeen(invocationId);
+    const queued = { event, invocationId };
+
     if (!hasMatchingHandlers(event)) {
-      pendingEvents.push(event);
+      pendingEvents.push(queued);
       return;
     }
 
     lastHandledUrl = url;
-    await deliverEvent(event);
+    await deliverQueuedEvent(queued);
   }
 
   const subscription = linking.addEventListener("url", (event) => {
-    void dispatch(event.url);
+    dispatch(event.url).catch((error) => console.error(error));
   });
 
   function addIntentHandler(
@@ -697,20 +1184,87 @@ export function createAppIntentsRuntime<const TIntents extends IntentTuple>(
       );
     },
 
+    async getEntities(entity) {
+      const stored = await queueCatalogWork(entity.id, () => currentCatalog(entity));
+
+      return toPublicEntries(entity, stored) as EntityCatalogEntry<typeof entity>[];
+    },
+
+    async setAppFunctionEnabled(intent, enabled) {
+      await nativeModule.setAppFunctionEnabled?.(intent.id, enabled);
+    },
+
+    async reindexEntities(entity) {
+      await nativeModule.reindexEntities?.(entity?.id ?? null);
+    },
+
+    setEntities(entity, entries) {
+      let next: StoredCatalogEntry[];
+
+      try {
+        next = normalizeCatalog(entity, entries);
+      } catch (error) {
+        return Promise.reject(error);
+      }
+
+      return queueCatalogWork(entity.id, async () => {
+        const json = JSON.stringify(next);
+        const read = nativeModule.getSyncedEntityCatalog ?? nativeModule.getEntityCatalog;
+        const known =
+          publishedCatalogs.get(entity.id) ??
+          parseStoredCatalog(await read?.call(nativeModule, entity.id).catch(() => null));
+
+        if (known && JSON.stringify(known) === json) {
+          publishedCatalogs.set(entity.id, known);
+          return;
+        }
+
+        await nativeModule.setEntityCatalog?.(entity.id, json);
+        publishedCatalogs.set(entity.id, next);
+      });
+    },
+
     async getInitialIntent() {
-      initialUrlHandled = true;
+      const pending = pendingEvents.shift();
 
-      const pendingEvent = pendingEvents.shift();
-
-      if (pendingEvent) {
-        lastHandledUrl = pendingEvent.url;
+      if (pending) {
+        lastHandledUrl = pending.event.url;
+        acknowledge(pending.invocationId);
         void flushPendingEvents();
-        return pendingEvent;
+        return pending.event;
+      }
+
+      if (nativeModule.getPendingIntentURLs) {
+        try {
+          for (const nativeUrl of await nativeModule.getPendingIntentURLs()) {
+            const nativeId = getInvocationId(nativeUrl);
+            const nativeEvent = parseIntentUrl(context, nativeUrl);
+
+            if (nativeEvent && !(nativeId && isKnown(nativeId))) {
+              lastHandledUrl = nativeUrl;
+              markSeen(nativeId);
+              acknowledge(nativeId);
+              // An iOS cold-start openURL link has no id and is not in the native list; deliver it too.
+              void initialUrlPromise
+                .then((linkingUrl) => {
+                  if (linkingUrl && !getInvocationId(linkingUrl)) {
+                    return dispatch(linkingUrl);
+                  }
+                })
+                .catch((error) => console.error(error));
+              void flushPendingEvents();
+              return nativeEvent;
+            }
+          }
+        } catch {
+          // Fall through to the linking URL.
+        }
       }
 
       const url = await initialUrlPromise;
+      const invocationId = url ? getInvocationId(url) : null;
 
-      if (!url || lastHandledUrl === url) {
+      if (!url || lastHandledUrl === url || (invocationId && isKnown(invocationId))) {
         void flushPendingEvents();
         return null;
       }
@@ -719,6 +1273,8 @@ export function createAppIntentsRuntime<const TIntents extends IntentTuple>(
 
       if (event) {
         lastHandledUrl = url;
+        markSeen(invocationId);
+        acknowledge(invocationId);
       }
 
       void flushPendingEvents();
