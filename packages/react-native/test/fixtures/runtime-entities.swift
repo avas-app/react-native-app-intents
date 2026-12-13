@@ -279,13 +279,19 @@ private enum OrderEntityCatalog {
 
 @available(iOS 18.0, *)
 extension OrderEntityCatalog {
-  static func syncSpotlight(rebuild: Bool) async throws {
+  static func syncSpotlight(rebuild: Bool, generation: Int) async throws {
     let defaults = reactNativeAppIntentsUserDefaults()
     let index = CSSearchableIndex.default()
     let visible = records.filter { !$0.hideInSpotlight }
     let previous = rebuild ? [:] : (defaults.dictionary(forKey: indexedKey) as? [String: String] ?? [:])
 
+    // A sync that timed out stops touching Spotlight once a newer one has started.
+    func ensureCurrent() throws {
+      if !ReactNativeAppIntentsSyncState.isCurrent(generation) { throw CancellationError() }
+    }
+
     if rebuild {
+      try ensureCurrent()
       try await index.deleteAppEntities(ofType: OrderAppEntity.self)
     }
 
@@ -293,14 +299,17 @@ extension OrderEntityCatalog {
     let removed = previous.keys.filter { current[$0] == nil }
 
     if !removed.isEmpty {
+      try ensureCurrent()
       try await index.deleteAppEntities(identifiedBy: Array(removed), ofType: OrderAppEntity.self)
     }
 
     // Re-index everything visible: the stored record can outlive the index (e.g. app group data after a reinstall).
     if !visible.isEmpty {
+      try ensureCurrent()
       try await index.indexAppEntities(visible.map { OrderAppEntity(id: $0.id) }, priority: 0)
     }
 
+    try ensureCurrent()
     defaults.set(current, forKey: indexedKey)
   }
 }
@@ -587,6 +596,76 @@ private final class ReactNativeAppIntentsIndexDelegate: NSObject, CSSearchableIn
   }
 }
 
+private struct ReactNativeAppIntentsSyncTimeout: LocalizedError {
+  var errorDescription: String? { "The catalog sync did not finish in time." }
+}
+
+private enum ReactNativeAppIntentsSyncState {
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var latest = 0
+  nonisolated(unsafe) private static var needsRebuild: Set<String> = []
+
+  static func begin() -> Int {
+    lock.lock(); defer { lock.unlock() }
+    latest += 1
+    return latest
+  }
+
+  static func isCurrent(_ generation: Int) -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    return generation == latest
+  }
+
+  // An entity id, or "*" when an all-entity sync timed out.
+  static func markNeedsRebuild(_ entityId: String?) {
+    lock.lock(); defer { lock.unlock() }
+    needsRebuild.insert(entityId ?? "*")
+  }
+
+  static func takeRebuild(_ entityId: String, all: Bool) -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    let value = needsRebuild.contains(entityId) || needsRebuild.contains("*")
+    needsRebuild.remove(entityId)
+
+    if all { needsRebuild.remove("*") }
+
+    return value
+  }
+}
+
+// Runs `work` unstructured so a call that never returns cannot block the timeout; its late result is ignored.
+private func withReactNativeAppIntentsTimeout(seconds: Double, _ work: @escaping @Sendable () async throws -> Void) async throws {
+  try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+    let once = ReactNativeAppIntentsOnce()
+
+    Task {
+      do {
+        try await work()
+        if once.claim() { continuation.resume() }
+      } catch {
+        if once.claim() { continuation.resume(throwing: error) }
+      }
+    }
+
+    Task {
+      try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+      if once.claim() { continuation.resume(throwing: ReactNativeAppIntentsSyncTimeout()) }
+    }
+  }
+}
+
+private final class ReactNativeAppIntentsOnce: @unchecked Sendable {
+  private let lock = NSLock()
+  private var claimed = false
+
+  func claim() -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    if claimed { return false }
+    claimed = true
+    return true
+  }
+}
+
 private actor ReactNativeAppIntentsSyncGate {
   private var busy = false
   private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -650,23 +729,32 @@ final class ReactNativeAppIntentsGeneratedBridge: NSObject {
   fileprivate static func syncCatalog(entityId: String?, rebuild: Bool) async throws {
     await syncGate.acquire()
 
+    // A timed-out sync may have left Spotlight half-updated, so the next one for that entity rebuilds.
+    let generation = ReactNativeAppIntentsSyncState.begin()
+
     do {
-      try await syncCatalogUnlocked(entityId: entityId, rebuild: rebuild)
+      try await withReactNativeAppIntentsTimeout(seconds: 30) {
+        try await syncCatalogUnlocked(entityId: entityId, rebuild: rebuild, generation: generation)
+      }
       await syncGate.release()
     } catch {
+      if error is ReactNativeAppIntentsSyncTimeout {
+        ReactNativeAppIntentsSyncState.markNeedsRebuild(entityId)
+      }
+
       await syncGate.release()
       throw error
     }
   }
 
-  private static func syncCatalogUnlocked(entityId: String?, rebuild: Bool) async throws {
+  private static func syncCatalogUnlocked(entityId: String?, rebuild: Bool, generation: Int) async throws {
     if #available(iOS 18.0, *) {
       ReactNativeAppIntentsIndexDelegate.install()
 
       for id in ["order"] where entityId == nil || entityId == id {
         switch id {
         case "order":
-          try await OrderEntityCatalog.syncSpotlight(rebuild: rebuild)
+          try await OrderEntityCatalog.syncSpotlight(rebuild: rebuild || ReactNativeAppIntentsSyncState.takeRebuild(id, all: entityId == nil), generation: generation)
         default:
           break
         }

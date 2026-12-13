@@ -296,3 +296,45 @@ test("setEntities stores transfer values and getEntities leaves them out", async
     /entry "7": transfer\.url\(\) must return an absolute URL/,
   );
 });
+
+test("a stuck native sync times out, frees the queue and lets a clear go through", async () => {
+  const { native, calls } = createNative();
+  let hang = true;
+  const base = native.setEntityCatalog!.bind(native);
+  native.setEntityCatalog = async (entityId, json) => {
+    if (hang) {
+      hang = false;
+      return new Promise<void>(() => {});
+    }
+    return base(entityId, json);
+  };
+  const runtime = createAppIntentsRuntime({
+    scheme: "t",
+    intents: [],
+    nativeModule: native,
+    catalogSyncTimeoutMs: 20,
+    linking: { addEventListener: () => ({ remove() {} }), getInitialURL: async () => null },
+  });
+  const entries = [{ id: "1", title: "One", value: { orderNumber: "1" } }];
+
+  await assert.rejects(runtime.setEntities(order, entries), /did not finish within 20ms/);
+  await runtime.setEntities(order, []);
+
+  assert.deepEqual(await runtime.getEntities(order), []);
+  assert.equal(calls.filter((call) => call[0] === "set").length, 1);
+});
+
+test("after a failed publish, setting the last good catalog again reaches native", async () => {
+  const { native, calls, failNext } = createNative();
+  // Native clears the synced copy when a new catalog is written and only restores it after a sync.
+  native.getSyncedEntityCatalog = async () => null;
+  const runtime = runtimeFor(native);
+  const one = [{ id: "1", title: "One", value: { orderNumber: "1" } }];
+
+  await runtime.setEntities(order, []);
+  failNext();
+  await assert.rejects(runtime.setEntities(order, one));
+  await runtime.setEntities(order, []);
+
+  assert.equal(calls.filter((call) => call[0] === "set").length, 3);
+});

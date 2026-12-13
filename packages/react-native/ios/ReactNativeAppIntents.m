@@ -420,12 +420,21 @@ RCT_REMAP_METHOD(
     [ReactNativeAppIntentsUserDefaults()
       setObject:json
          forKey:[ReactNativeAppIntentsCatalogKeyPrefix stringByAppendingString:entityId]];
+    // Until this catalog syncs, JS must not treat an older synced one as current.
+    [ReactNativeAppIntentsUserDefaults()
+      removeObjectForKey:[ReactNativeAppIntentsSyncedCatalogKeyPrefix stringByAppendingString:entityId]];
   }
 
   NSString *syncedKey = [ReactNativeAppIntentsSyncedCatalogKeyPrefix stringByAppendingString:entityId];
   void (^markSynced)(void) = ^{
     @synchronized(ReactNativeAppIntentsLock()) {
-      [ReactNativeAppIntentsUserDefaults() setObject:json forKey:syncedKey];
+      // A late completion of a timed-out sync must not mark an older catalog as synced.
+      id current = [ReactNativeAppIntentsUserDefaults()
+        objectForKey:[ReactNativeAppIntentsCatalogKeyPrefix stringByAppendingString:entityId]];
+
+      if ([current isKindOfClass:[NSString class]] && [current isEqualToString:json]) {
+        [ReactNativeAppIntentsUserDefaults() setObject:json forKey:syncedKey];
+      }
     }
   };
 
