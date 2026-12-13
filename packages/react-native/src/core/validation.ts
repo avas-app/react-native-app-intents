@@ -1,4 +1,5 @@
 import { ANDROID_APP_ACTION_CATALOG } from "./android-app-actions.js";
+import { collectTemplatePlaceholders, localizedTextVariants } from "./template.js";
 import { resolveEntityTransfer } from "./entity.js";
 import type {
   EntityDefinition,
@@ -199,7 +200,12 @@ export interface NormalizedIOSAppIntentResponseMetadata {
   dialog?: string;
 }
 
+export interface NormalizedIOSAppIntentConfirmationMetadata {
+  prompt: string;
+}
+
 export interface NormalizedIOSAppIntentMetadata {
+  confirmation?: NormalizedIOSAppIntentConfirmationMetadata;
   response?: NormalizedIOSAppIntentResponseMetadata;
 }
 
@@ -877,9 +883,61 @@ function normalizeIOSMetadata(
     );
   }
 
+  const confirmation = normalizeIOSConfirmation(intent, scope, issues, defaultLocale);
+
   return {
-    appIntent: response ? { response } : {},
+    appIntent: {
+      ...(confirmation ? { confirmation } : {}),
+      ...(response ? { response } : {}),
+    },
   };
+}
+
+function collectParameterPaths(
+  params: Record<string, AnyParameterDefinition>,
+  prefix: readonly string[] = [],
+): string[] {
+  return Object.entries(params).flatMap(([name, definition]) =>
+    definition.kind === "object"
+      ? collectParameterPaths(definition.fields, [...prefix, name])
+      : [[...prefix, name].join(".")],
+  );
+}
+
+function normalizeIOSConfirmation(
+  intent: IntentDefinition<any>,
+  scope: IssueScope,
+  issues: AppIntentsIssue[],
+  defaultLocale: string,
+): NormalizedIOSAppIntentConfirmationMetadata | undefined {
+  const source = intent.ios?.appIntent?.confirmation?.prompt;
+
+  if (source === undefined) {
+    return undefined;
+  }
+
+  const prompt = resolveLocalizedText(source, undefined, { defaultLocale });
+
+  if (!prompt?.trim()) {
+    appendIssue(issues, scope, "ios.appIntent.confirmation.prompt must not be empty.");
+    return undefined;
+  }
+
+  const known = new Set(collectParameterPaths(intent.params));
+
+  for (const variant of localizedTextVariants(source)) {
+    for (const name of collectTemplatePlaceholders(variant)) {
+      if (!known.has(name)) {
+        appendIssue(
+          issues,
+          scope,
+          `ios.appIntent.confirmation.prompt references unknown parameter "{${name}}".`,
+        );
+      }
+    }
+  }
+
+  return { prompt };
 }
 
 function validateAndroidAppAction(
@@ -1510,6 +1568,7 @@ export function collectProjectLocales(
     collectLocalizedTextLocales(intent.title, locales);
     collectLocalizedTextLocales(intent.description, locales);
     collectLocalizedTextLocales(intent.ios?.appIntent?.response?.dialog, locales);
+    collectLocalizedTextLocales(intent.ios?.appIntent?.confirmation?.prompt, locales);
     collectPhraseLocales(intent.phrases, locales);
 
     for (const definition of Object.values(intent.params) as AnyParameterDefinition[]) {

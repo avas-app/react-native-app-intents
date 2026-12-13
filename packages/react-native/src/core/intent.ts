@@ -63,7 +63,14 @@ export interface IOSAppIntentResponseOptions {
   dialog?: LocalizedText;
 }
 
+export interface IOSAppIntentConfirmationOptions {
+  /** Prompt shown before the intent runs. Use `{param}` (or `{object.field}`) to insert parameter values; entity parameters insert their display title and optional parameters insert nothing when unset. Use `{{` and `}}` for literal braces. */
+  prompt: LocalizedText;
+}
+
 export interface IOSAppIntentOptions {
+  /** Asks the user to confirm before anything runs. Declining queues no URL and runs no handler. iOS only; ignored on Android. Shortcuts automations cannot confirm interactively. */
+  confirmation?: IOSAppIntentConfirmationOptions;
   /** Response metadata returned by the generated iOS App Intent. Omit when you do not need static iOS response dialog content. */
   response?: IOSAppIntentResponseOptions;
 }
