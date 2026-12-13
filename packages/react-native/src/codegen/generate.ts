@@ -2238,6 +2238,23 @@ function renderSwift(
     declarations.push(renderSwiftTemplateHelper());
   }
 
+  const handlerIntents = intentMetadata.filter(hasNativeHandler);
+
+  if (handlerIntents.length > 0) {
+    declarations.push(
+      renderSwiftHandlerSupport(
+        handlerIntents.map((intent) => ({
+          intent,
+          parameters: collectSwiftRenderableParameters(
+            Object.entries(intent.intent.params) as [string, AnyParameterDefinition][],
+            new Set<string>(),
+          ),
+        })),
+        entitiesById,
+      ),
+    );
+  }
+
   for (const entity of entityMetadata) {
     declarations.push(
       entity.catalog === "runtime"
@@ -2332,8 +2349,23 @@ function renderSwift(
       "",
       ...renderSwiftParameterSummary(intent, renderableParameters),
       ...(parameters.length === 0 ? [] : parameters.flatMap((parameter) => [parameter, ""])),
-      `  func perform() async throws -> some ${dialog || fromEntity ? "IntentResult & ProvidesDialog" : "IntentResult"} {`,
+      `  func perform() async throws -> some ${dialog || fromEntity || hasNativeHandler(intent) ? "IntentResult & ProvidesDialog" : "IntentResult"} {`,
       ...renderSwiftConfirmationLines(intent, flattenedParametersByPath, strings),
+      ...(hasNativeHandler(intent)
+        ? renderSwiftHandlerBranch(
+            intent,
+            renderableParameters,
+            entitiesById,
+            dialog
+              ? strings.swiftExpression(
+                  `intent.${intent.id}.dialog`,
+                  intent.intent.ios?.appIntent?.response?.dialog,
+                  dialog,
+                  `Siri dialog spoken after the "${intent.id}" App Intent runs.`,
+                )
+              : undefined,
+          )
+        : []),
       ...(fromEntityPerform ?? [
         ...payloadBuilderLines,
         "    var components = URLComponents()",
@@ -2361,7 +2393,9 @@ function renderSwift(
               dialog,
               `Siri dialog spoken after the "${intent.id}" App Intent runs.`,
             )}))`
-          : "    return .result()",
+          : hasNativeHandler(intent)
+            ? '    return .result(dialog: IntentDialog(""))'
+            : "    return .result()",
       ]),
       "  }",
       "}",
@@ -3062,4 +3096,226 @@ export async function generateAppIntents(
           ? "No outputs configured."
           : `Wrote ${rendered.artifacts.length} generated artifact${rendered.artifacts.length === 1 ? "" : "s"}.`,
   };
+}
+
+type SwiftHandlerIntent = {
+  intent: NormalizedIntentMetadata;
+  parameters: readonly SwiftRenderableParameter[];
+};
+
+function getSwiftHandlerVariableName(intentId: string): string {
+  const pascal = toPascalCase(intentId);
+  return pascal.charAt(0).toLowerCase() + pascal.slice(1);
+}
+
+function getSwiftHandlerParamsTypeName(intentId: string): string {
+  return `${toPascalCase(intentId)}IntentParams`;
+}
+
+function getSwiftHandlerParameterType(
+  parameter: SwiftRenderableParameter,
+  entitiesById: ReadonlyMap<string, NormalizedEntityMetadata>,
+): string {
+  const type =
+    parameter.definition.kind === "entity"
+      ? "ReactNativeAppIntentsEntityParam"
+      : getSwiftType(parameter.definition, entitiesById);
+  return parameter.optional ? `${type}?` : type;
+}
+
+function hasNativeHandler(intent: NormalizedIntentMetadata): boolean {
+  return intent.ios?.appIntent?.nativeHandler === true && !intent.behavior.opensAppToForeground;
+}
+
+function renderSwiftHandlerSupport(
+  handlerIntents: readonly SwiftHandlerIntent[],
+  entitiesById: ReadonlyMap<string, NormalizedEntityMetadata>,
+): string {
+  const lines: string[] = [
+    "// Native handlers for background intents. Register them before React Native starts.",
+    "struct ReactNativeAppIntentsEntityParam: @unchecked Sendable {",
+    "  let id: String",
+    "  let value: Any",
+    "}",
+    "",
+    "enum ReactNativeAppIntentsHandlerResult: Sendable {",
+    "  case success(dialog: String?)",
+    "  case failure(message: String)",
+    "}",
+    "",
+    "private enum ReactNativeAppIntentsHandlerError: LocalizedError {",
+    "  case failure(String)",
+    "  case timedOut",
+    "",
+    "  var errorDescription: String? {",
+    "    switch self {",
+    "    case .failure(let message): return message",
+    '    case .timedOut: return "This took too long. Please try again."',
+    "    }",
+    "  }",
+    "}",
+    "",
+    "private final class ReactNativeAppIntentsHandlerOnce: @unchecked Sendable {",
+    "  private let lock = NSLock()",
+    "  private var claimed = false",
+    "",
+    "  func claim() -> Bool {",
+    "    lock.lock(); defer { lock.unlock() }",
+    "    if claimed { return false }",
+    "    claimed = true",
+    "    return true",
+    "  }",
+    "}",
+    "",
+    "private final class ReactNativeAppIntentsHandlerTasks: @unchecked Sendable {",
+    "  private let lock = NSLock()",
+    "  private var cancelWorkTask: (@Sendable () -> Void)?",
+    "  private var cancelTimerTask: (@Sendable () -> Void)?",
+    "  private var cancelled = false",
+    "",
+    "  func set(work: @escaping @Sendable () -> Void, timer: @escaping @Sendable () -> Void) {",
+    "    lock.lock()",
+    "    cancelWorkTask = work",
+    "    cancelTimerTask = timer",
+    "    let isCancelled = cancelled",
+    "    lock.unlock()",
+    "    if isCancelled { work(); timer() }",
+    "  }",
+    "",
+    "  func cancelWork() {",
+    "    lock.lock(); cancelled = true; let task = cancelWorkTask; lock.unlock()",
+    "    task?()",
+    "  }",
+    "",
+    "  func cancelTimer() {",
+    "    lock.lock(); let task = cancelTimerTask; lock.unlock()",
+    "    task?()",
+    "  }",
+    "}",
+    "",
+    "// Runs `work` unstructured so a handler that never returns cannot block the timeout. The loser task is cancelled.",
+    "private func withReactNativeAppIntentsHandlerTimeout<T: Sendable>(seconds: Double, _ work: @escaping @Sendable () async throws -> T) async throws -> T {",
+    "  let once = ReactNativeAppIntentsHandlerOnce()",
+    "  let tasks = ReactNativeAppIntentsHandlerTasks()",
+    "",
+    "  return try await withTaskCancellationHandler {",
+    "    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in",
+    "      let workTask = Task {",
+    "        do {",
+    "          let value = try await work()",
+    "          if once.claim() { tasks.cancelTimer(); continuation.resume(returning: value) }",
+    "        } catch {",
+    "          if once.claim() { tasks.cancelTimer(); continuation.resume(throwing: error) }",
+    "        }",
+    "      }",
+    "",
+    "      let timerTask = Task {",
+    "        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))",
+    "        if once.claim() {",
+    "          tasks.cancelWork()",
+    "          continuation.resume(throwing: ReactNativeAppIntentsHandlerError.timedOut)",
+    "        }",
+    "      }",
+    "",
+    "      tasks.set(work: { workTask.cancel() }, timer: { timerTask.cancel() })",
+    "    }",
+    "  } onCancel: {",
+    "    tasks.cancelWork()",
+    "    tasks.cancelTimer()",
+    "  }",
+    "}",
+    "",
+    "private func runReactNativeAppIntentsHandler<P: Sendable>(",
+    "  _ handler: @escaping @Sendable (P) async throws -> ReactNativeAppIntentsHandlerResult,",
+    "  params: P",
+    ") async throws -> String? {",
+    "  let result = try await withReactNativeAppIntentsHandlerTimeout(seconds: ReactNativeAppIntentsHandlers.timeoutSeconds) {",
+    "    try await handler(params)",
+    "  }",
+    "",
+    "  switch result {",
+    "  case .success(let dialog): return dialog",
+    "  case .failure(let message): throw ReactNativeAppIntentsHandlerError.failure(message)",
+    "  }",
+    "}",
+    "",
+  ];
+
+  for (const { intent, parameters } of handlerIntents) {
+    lines.push(
+      `struct ${getSwiftHandlerParamsTypeName(intent.id)}: Sendable {`,
+      ...parameters.map(
+        (parameter) =>
+          `  let ${parameter.declarationName}: ${getSwiftHandlerParameterType(parameter, entitiesById)}`,
+      ),
+      "}",
+      "",
+    );
+  }
+
+  lines.push(
+    "enum ReactNativeAppIntentsHandlers {",
+    "  private static let lock = NSLock()",
+    "  // Siri gives background intents roughly 30 seconds; stay under it.",
+    "  nonisolated(unsafe) static var timeoutSeconds: Double = 25",
+  );
+
+  for (const { intent } of handlerIntents) {
+    const pascal = toPascalCase(intent.id);
+    const variable = getSwiftHandlerVariableName(intent.id);
+    const paramsType = getSwiftHandlerParamsTypeName(intent.id);
+    const handlerType = `(@Sendable (${paramsType}) async throws -> ReactNativeAppIntentsHandlerResult)`;
+
+    lines.push(
+      "",
+      `  nonisolated(unsafe) private static var ${variable}Handler: ${handlerType}?`,
+      `  static func on${pascal}(_ handler: ${handlerType}?) {`,
+      "    lock.lock(); defer { lock.unlock() }",
+      `    ${variable}Handler = handler`,
+      "  }",
+      `  fileprivate static func ${getSwiftHandlerVariableName(intent.id)}HandlerValue() -> ${handlerType}? {`,
+      "    lock.lock(); defer { lock.unlock() }",
+      `    return ${variable}Handler`,
+      "  }",
+    );
+  }
+
+  lines.push("}", "");
+  return lines.join("\n");
+}
+
+function renderSwiftHandlerBranch(
+  intent: NormalizedIntentMetadata,
+  parameters: readonly SwiftRenderableParameter[],
+  entitiesById: ReadonlyMap<string, NormalizedEntityMetadata>,
+  dialogExpression: string | undefined,
+): string[] {
+  const paramsType = getSwiftHandlerParamsTypeName(intent.id);
+  const assignments = parameters.map((parameter) => {
+    const name = parameter.declarationName;
+
+    if (parameter.definition.kind !== "entity") {
+      return `${name}: ${name}`;
+    }
+
+    const catalog = getSwiftEntityCatalogTypeName(
+      getNormalizedEntityMetadata(parameter.definition.entity.id, entitiesById).id,
+    );
+    const convert = (value: string) =>
+      `ReactNativeAppIntentsEntityParam(id: ${value}.id, value: try reactNativeAppIntentsJSONObject(fromJSONString: try ${catalog}.jsonValue(for: ${value}.id)))`;
+
+    return parameter.optional
+      ? `${name}: try ${name}.map { value in ${convert("value")} }`
+      : `${name}: ${convert(name)}`;
+  });
+
+  return [
+    `    if let handler = ReactNativeAppIntentsHandlers.${getSwiftHandlerVariableName(intent.id)}HandlerValue() {`,
+    `      let params = ${paramsType}(${assignments.join(", ")})`,
+    "      let spoken = try await runReactNativeAppIntentsHandler(handler, params: params)",
+    "      if let spoken { return .result(dialog: IntentDialog(stringLiteral: spoken)) }",
+    `      return .result(dialog: ${dialogExpression === undefined ? 'IntentDialog("")' : `IntentDialog(${dialogExpression})`})`,
+    "    }",
+    `    print("[ReactNativeAppIntents] No native handler registered for ${escapeSwiftString(intent.id)}; queuing it for JS.")`,
+  ];
 }

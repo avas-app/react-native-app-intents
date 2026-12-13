@@ -93,6 +93,8 @@ export interface IOSAppIntentConfirmationOptions {
 export interface IOSAppIntentOptions {
   /** Asks the user to confirm before anything runs. Declining queues no URL and runs no handler. iOS only; ignored on Android. Shortcuts automations cannot confirm interactively. */
   confirmation?: IOSAppIntentConfirmationOptions;
+  /** Lets native Swift code handle this background intent through `ReactNativeAppIntentsHandlers` instead of queuing it for JS. Default `false`; intents without it generate exactly the URL handoff. Not allowed with `behavior.opensAppToForeground`. iOS only. */
+  nativeHandler?: boolean;
   /** Response metadata returned by the generated iOS App Intent. Omit when you do not need static iOS response dialog content. */
   response?: IOSAppIntentResponseOptions;
 }
