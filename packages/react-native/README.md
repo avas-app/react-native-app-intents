@@ -379,6 +379,29 @@ The view needs `collapsable={false}` so it exists as a native view. The tag is c
 iOS-only. On Android they resolve and do nothing. `setEntities` and `getEntities`
 work on both platforms.
 
+## Native handlers for background intents
+
+A background intent (`behavior: { opensAppToForeground: false }`) that sets `ios: { appIntent: { nativeHandler: true } }` can run native Swift instead of queuing a URL for JS. The flag is off by default, and intents without it generate exactly the URL handoff as before. Register a handler per intent id, in `application(_:didFinishLaunchingWithOptions:)` before React Native starts, so it exists when Siri runs the intent with the app cold:
+
+```swift
+ReactNativeAppIntentsHandlers.onCheckEta { params in
+  // params.order.id, params.order.value (decoded JSON), params.note, ...
+  guard let eta = try await fetchEta(orderId: params.order.id) else {
+    return .failure(message: "I could not find that order.")
+  }
+  return .success(dialog: "It arrives in \(eta) minutes.")
+}
+```
+
+- Params: each intent gets a `<Intent>IntentParams` struct. Object params are flattened as `parent__child`. An entity param is a `ReactNativeAppIntentsEntityParam` with its `id` and decoded JSON `value`.
+- Results: `.success(dialog:)` is spoken (nil falls back to the configured `ios.appIntent.response.dialog`, or nothing). `.failure(message:)` throws an error Siri speaks.
+- Handlers must be idempotent and cooperate with cancellation: when the time limit hits, the handler's `Task` is cancelled, but Siri has already reported failure, so check `Task.isCancelled` (or use cancellable awaits) before side effects such as payments, and expect the user to retry.
+- Time limit: a handler is cut off after `ReactNativeAppIntentsHandlers.timeoutSeconds` (25 by default, since the system stops background intents at about 30) and Siri speaks a "took too long" error. A handler that throws any other error surfaces that error.
+- No handler registered: the intent behaves exactly as before (URL handoff to JS) and logs a line to the console.
+- Pass `nil` to an `on<Intent>` function to remove a handler.
+- Params are untrusted: Siri and Shortcuts fill them from user speech. The generated intents do not set `authenticationPolicy`, so a handler can run while the device is locked; do not return private data from one unless that is fine on the lock screen.
+- Intents that open the app to the foreground do not get handlers, and `nativeHandler` with `opensAppToForeground` is a validation error. Confirmation (`ios.appIntent.confirmation`) runs before the handler. Android is not covered: handlers are iOS only.
+
 ## Android App Actions contract
 
 - Use `android.appAction` to opt an intent into Android App Actions.

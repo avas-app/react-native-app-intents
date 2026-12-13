@@ -153,10 +153,7 @@ const runtimeSource: string[] = [
 
 test("static-only projects generate the same Swift as before runtime catalogs", async () => {
   const swift = await generateSwift(staticSource);
-  const expected = await readFile(
-    join(import.meta.dirname, "fixtures/static-entities.swift"),
-    "utf8",
-  );
+  const expected = await readFixture("static-entities.swift", swift);
 
   assert.equal(swift, expected);
   assert.doesNotMatch(swift, /ReactNativeAppIntentsGeneratedBridge/);
@@ -514,4 +511,81 @@ test("fromEntity rejects bad entries, placeholders and combinations", async () =
       ]),
     /cannot be combined with response\.dialog/,
   );
+  assert.throws(
+    () =>
+      normalizeIntentDefinitions([
+        defineIntent({
+          id: "eta",
+          title: "ETA",
+          params: {},
+          ios: { appIntent: { nativeHandler: true, response: { fromEntity: base } } },
+        }),
+      ]),
+    /nativeHandler cannot be combined with response\.fromEntity/,
+  );
+});
+
+const handlerSource: string[] = [
+  'import { defineEntity, defineIntent, p } from "@avasapp/react-native-app-intents";',
+  "",
+  "export const order = defineEntity({",
+  '  id: "order",',
+  '  title: "Order",',
+  '  inventory: [{ orderNumber: "1" }],',
+  "  schema: p.object({ orderNumber: p.string() }),",
+  "  identifier: (o) => o.orderNumber,",
+  "  displayRepresentation: (o) => ({ title: `Order ${o.orderNumber}` }),",
+  "});",
+  "",
+  "export const checkEta = defineIntent({",
+  '  id: "checkEta",',
+  '  title: "Check ETA",',
+  "  params: {",
+  "    order: p.entity(order),",
+  "    note: p.string({ optional: true }),",
+  "    count: p.int(),",
+  "    window: p.object({ start: p.date() }),",
+  "  },",
+  '  ios: { appIntent: { nativeHandler: true, confirmation: { prompt: "Check {note}?" }, response: { dialog: "Checking." } } },',
+  "});",
+  "",
+  "export const plainBackground = defineIntent({",
+  '  id: "plainBackground",',
+  '  title: "Plain Background",',
+  "  params: {},",
+  "  ios: { appIntent: {} },",
+  "});",
+  "",
+  "export const openCheckout = defineIntent({",
+  '  id: "openCheckout",',
+  '  title: "Open Checkout",',
+  "  params: {},",
+  "  behavior: { opensAppToForeground: true },",
+  "});",
+  "",
+];
+
+test("background intents get typed params, a handler registry and keep the URL fallback", async () => {
+  const swift = await generateSwift(handlerSource);
+  const expected = await readFixture("handler-intents.swift", swift);
+
+  assert.equal(swift, expected);
+  assert.match(swift, /struct CheckEtaIntentParams: Sendable/);
+  assert.match(swift, /let order: ReactNativeAppIntentsEntityParam/);
+  assert.match(swift, /let note: String\?/);
+  assert.match(swift, /let window__start: Date/);
+  assert.match(swift, /static func onCheckEta\(/);
+  assert.match(swift, /No native handler registered for checkEta/);
+  assert.match(swift, /enqueueReactNativeAppIntentURL\(url\)/);
+  assert.doesNotMatch(swift, /OpenCheckoutIntentParams/);
+  assert.doesNotMatch(swift, /PlainBackgroundIntentParams/);
+  assert.match(swift, /withTaskCancellationHandler/);
+  assert.match(swift, /tasks\.cancelWork\(\)/);
+  assert.match(
+    swift,
+    /struct PlainBackgroundIntent[\s\S]*?some IntentResult \{[\s\S]*?return \.result\(\)\n/,
+  );
+  const perform = swift.slice(swift.indexOf("struct CheckEtaIntent: AppIntent"));
+  assert.ok(perform.indexOf("requestConfirmation") < perform.indexOf("HandlerValue()"));
+  assert.match(swift, /static let openAppWhenRun = true[\s\S]*return \.result\(\)/);
 });

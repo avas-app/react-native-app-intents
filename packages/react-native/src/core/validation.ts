@@ -214,6 +214,7 @@ export interface NormalizedIOSAppIntentConfirmationMetadata {
 }
 
 export interface NormalizedIOSAppIntentMetadata {
+  nativeHandler?: boolean;
   confirmation?: NormalizedIOSAppIntentConfirmationMetadata;
   response?: NormalizedIOSAppIntentResponseMetadata;
 }
@@ -1048,8 +1049,27 @@ function normalizeIOSMetadata(
     );
   }
 
+  const nativeHandler = intent.ios?.appIntent?.nativeHandler === true;
+
+  if (nativeHandler && appIntent.response?.fromEntity) {
+    appendIssue(
+      issues,
+      scope,
+      "ios.appIntent.nativeHandler cannot be combined with response.fromEntity.",
+    );
+  }
+
+  if (nativeHandler && intent.behavior?.opensAppToForeground) {
+    appendIssue(
+      issues,
+      scope,
+      "ios.appIntent.nativeHandler cannot be combined with behavior.opensAppToForeground.",
+    );
+  }
+
   return {
     appIntent: {
+      ...(nativeHandler ? { nativeHandler } : {}),
       ...(confirmation ? { confirmation } : {}),
       ...(response ? { response } : {}),
     },
