@@ -4,6 +4,14 @@ All notable changes to this package are documented here.
 
 Entries before 0.2.5 were reconstructed from git history after the fact and may be incomplete.
 
+## 0.3.0-beta.4
+
+### Fixed
+
+- An entity is rebuilt in Spotlight after any failed sync, not only after a timeout, so entries a
+  failed `indexAppEntities` added are removed by the next sync. The mark survives an app restart.
+  Refs #29.
+
 ## 0.3.0-beta.3
 
 ### Added
