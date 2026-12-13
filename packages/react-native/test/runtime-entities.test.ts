@@ -366,3 +366,46 @@ test("setEntities rejects an expiresAt that is not a finite time", async () => {
     );
   }
 });
+
+test("clearing after a publish that stored entries but failed to index still writes", async () => {
+  // Models the iOS module: the catalog is stored first, the synced copy is cleared, and it is restored only after indexing succeeds.
+  let stored: string | null = null;
+  let synced: string | null = null;
+  let failIndexing = false;
+  const sets: string[] = [];
+  const native: AppIntentsNativeModule = {
+    async clearDonations() {},
+    async donate() {},
+    async updateDynamicShortcuts() {},
+    async getEntityCatalog() {
+      return stored;
+    },
+    async getSyncedEntityCatalog() {
+      return synced;
+    },
+    async setEntityCatalog(_entityId: string, json: string) {
+      sets.push(json);
+      stored = json;
+      synced = null;
+      if (failIndexing) {
+        throw new Error("indexAppEntities failed");
+      }
+      synced = json;
+    },
+    async reindexEntities() {},
+    async setEntityTag() {},
+    async setOnscreenEntity() {},
+  };
+  const runtime = runtimeFor(native);
+  const entries = [{ id: "1", title: "One", value: { orderNumber: "1" } }];
+
+  await runtime.setEntities(order, []);
+  failIndexing = true;
+  await assert.rejects(runtime.setEntities(order, entries));
+  failIndexing = false;
+  await runtime.setEntities(order, []);
+
+  assert.equal(stored, "[]");
+  assert.equal(sets.length, 3);
+  assert.deepEqual(await runtime.getEntities(order), []);
+});

@@ -1251,6 +1251,9 @@ export function createAppIntentsRuntime<const TIntents extends IntentTuple>(
           return;
         }
 
+        // Forget the last accepted catalog first: native may store it and still fail, and a later write must not be skipped.
+        publishedCatalogs.delete(entity.id);
+
         let timer: ReturnType<typeof setTimeout> | undefined;
         const write = nativeModule.setEntityCatalog?.(entity.id, json);
 
@@ -1271,10 +1274,6 @@ export function createAppIntentsRuntime<const TIntents extends IntentTuple>(
           } else {
             await write;
           }
-        } catch (error) {
-          // Native may have stored the catalog without finishing the sync; read it back next time.
-          publishedCatalogs.delete(entity.id);
-          throw error;
         } finally {
           clearTimeout(timer);
         }
