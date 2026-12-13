@@ -86,4 +86,14 @@ jobs:
 
       - name: Publish to npm
         if: steps.package.outputs.exists != 'true'
-        run: npm publish ./packages/react-native --access public --provenance
+        env:
+          PACKAGE_VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          # Prereleases (1.2.3-beta.0) go to the matching dist-tag so `latest` stays on the last stable.
+          if [[ "${PACKAGE_VERSION}" == *-* ]]; then
+            dist_tag="${PACKAGE_VERSION#*-}"
+            dist_tag="${dist_tag%%.*}"
+          else
+            dist_tag="latest"
+          fi
+          npm publish ./packages/react-native --access public --provenance --tag "${dist_tag}"

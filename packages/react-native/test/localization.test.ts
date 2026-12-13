@@ -476,7 +476,7 @@ test("codegen explains why no intents were discovered", async () => {
 
     await assert.rejects(
       () => generateAppIntents(config, { cwd }),
-      /No intent definitions were found for the configured patterns \(src\/\*\*\/\*\.intents\.ts\)/,
+      /No intent or entity definitions were found for the configured patterns \(src\/\*\*\/\*\.intents\.ts\)/,
     );
   } finally {
     await rm(cwd, { force: true, recursive: true });

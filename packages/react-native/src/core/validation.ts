@@ -1,4 +1,5 @@
 import { ANDROID_APP_ACTION_CATALOG } from "./android-app-actions.js";
+import { resolveEntityTransfer } from "./entity.js";
 import type {
   EntityDefinition,
   EntityDisplayRepresentation,
@@ -131,6 +132,8 @@ export interface NormalizedEntityInventoryItem<
   };
   identifier: string;
   jsonValue: string;
+  transferText?: string;
+  transferUrl?: string;
   value: EntityShape<TEntity>;
 }
 
@@ -144,6 +147,7 @@ export interface NormalizedEntityMetadata<
   inventory: readonly NormalizedEntityInventoryItem<TEntity>[];
   schema: TEntity["schema"];
   spotlight?: { openIntentId: string };
+  transfer?: { text: boolean; url: boolean };
   title: string;
 }
 
@@ -1003,6 +1007,27 @@ function normalizeEntityIdentifier(
   }
 }
 
+function normalizeEntityTransfer(
+  entity: EntityDefinition<any>,
+  item: EntityShape<EntityDefinition<any>>,
+  index: number,
+  scope: IssueScope,
+  issues: AppIntentsIssue[],
+): ReturnType<typeof resolveEntityTransfer> {
+  try {
+    return resolveEntityTransfer(entity, item);
+  } catch (error) {
+    appendIssue(
+      issues,
+      scope,
+      `transfer failed for inventory item ${index}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    return {};
+  }
+}
+
 function resolveSpotlightOpenIntentId(spotlight: EntitySpotlightOptions): string | undefined {
   try {
     const target =
@@ -1065,6 +1090,7 @@ export function normalizeEntityDefinition<TEntity extends EntityDefinition<any>>
             ) as Record<string, unknown>,
           ),
           value: item,
+          ...normalizeEntityTransfer(entity, item, index, scope, issues),
         } satisfies NormalizedEntityInventoryItem<TEntity>,
       ];
     },
@@ -1138,6 +1164,14 @@ export function normalizeEntityDefinition<TEntity extends EntityDefinition<any>>
     schema: entity.schema,
     ...(openIntentId ? { spotlight: { openIntentId } } : {}),
     title: resolveLocalizedText(entity.title, entity.id, { defaultLocale }) ?? entity.id,
+    ...(entity.transfer?.text || entity.transfer?.url
+      ? {
+          transfer: {
+            text: entity.transfer.text !== undefined,
+            url: entity.transfer.url !== undefined,
+          },
+        }
+      : {}),
   };
 }
 
@@ -1165,7 +1199,7 @@ function collectReferencedEntitiesFromParameter(
   const existing = entitiesById.get(entity.id);
 
   if (existing && existing !== entity) {
-    appendIssue(issues, entityScope, "Duplicate entity id detected across referenced definitions.");
+    appendIssue(issues, entityScope, "Duplicate entity id detected across entity definitions.");
     return;
   }
 
@@ -1343,6 +1377,7 @@ export function normalizeIntentDefinitions<TIntents extends readonly IntentDefin
 export function normalizeReferencedEntities<TIntents extends readonly IntentDefinition<any>[]>(
   intents: TIntents,
   options: NormalizeOptions = {},
+  exportedEntities: readonly EntityDefinition<any>[] = [],
 ): readonly NormalizedEntityMetadata[] {
   const entitiesById = new Map<string, EntityDefinition<any>>();
   const entityScopes = new Map<string, IssueScope>();
@@ -1360,6 +1395,19 @@ export function normalizeReferencedEntities<TIntents extends readonly IntentDefi
         if (!before.has(entityId)) {
           entityScopes.set(entityId, { ...scope, scopeId: entityId });
         }
+      }
+    }
+  }
+
+  for (const entity of exportedEntities) {
+    const scope = getIssueScope(entity.id, entity, options);
+    const before = new Set(entitiesById.keys());
+
+    collectReferencedEntitiesFromParameter({ kind: "entity", entity }, entitiesById, scope, issues);
+
+    for (const entityId of entitiesById.keys()) {
+      if (!before.has(entityId)) {
+        entityScopes.set(entityId, { ...scope, scopeId: entityId });
       }
     }
   }
@@ -1425,6 +1473,7 @@ export function normalizeReferencedEntities<TIntents extends readonly IntentDefi
 export function collectProjectLocales(
   intents: readonly IntentDefinition<any>[],
   options: NormalizeOptions = {},
+  exportedEntities: readonly EntityDefinition<any>[] = [],
 ): readonly string[] {
   const defaultLocale = normalizeLocaleTag(options.defaultLocale ?? DEFAULT_LOCALE);
   const locales = new Set<string>();
@@ -1466,6 +1515,10 @@ export function collectProjectLocales(
     for (const definition of Object.values(intent.params) as AnyParameterDefinition[]) {
       visitParameter(definition);
     }
+  }
+
+  for (const entity of exportedEntities) {
+    visitParameter({ kind: "entity", entity });
   }
 
   locales.delete(defaultLocale);

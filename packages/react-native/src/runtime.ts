@@ -1,4 +1,4 @@
-import { validateParameterValue } from "./core/index.js";
+import { resolveEntityTransfer, validateParameterValue } from "./core/index.js";
 import type {
   AnyParameterDefinition,
   DynamicShortcutIcon,
@@ -660,6 +660,8 @@ interface StoredCatalogEntry {
   synonyms?: string[];
   value: unknown;
   hideInSpotlight?: boolean;
+  transferText?: string;
+  transferUrl?: string;
 }
 
 function normalizeCatalog(
@@ -711,6 +713,16 @@ function normalizeCatalog(
       stored.hideInSpotlight = entry.hideInSpotlight;
     }
 
+    try {
+      Object.assign(stored, resolveEntityTransfer(entity, entry.value));
+    } catch (error) {
+      throw new TypeError(
+        `setEntities(${entity.id}): entry "${entry.id}": ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+
     return stored;
   });
 }
@@ -750,7 +762,7 @@ function toPublicEntries(
   entity: EntityDefinition<any>,
   stored: readonly StoredCatalogEntry[],
 ): EntityCatalogEntry<any>[] {
-  return stored.map((entry) => ({
+  return stored.map(({ transferText: _text, transferUrl: _url, ...entry }) => ({
     ...entry,
     value: deserializeParameterValue(entity.schema, entry.value),
   })) as EntityCatalogEntry<any>[];

@@ -296,6 +296,27 @@ useOnscreenEntity(order, selectedOrder?.id);
 ```
 
 Pass the entity and the id on screen; pass `null` or `undefined` to clear it.
+The entity must be exported from a file matched by the config's `intents` globs. No intent has
+to use it.
+
+### Share the entity's content
+
+By default Siri shares a screenshot for "share this". Add `transfer` to make the generated entity
+`Transferable`, so Siri gets its text or URL instead.
+
+```ts
+export const order = defineEntity({
+  // …
+  transfer: {
+    text: (order) => `Order ${order.orderNumber}`,
+    url: (order) => `https://example.com/orders/${order.orderNumber}`,
+  },
+});
+```
+
+Set either or both. The callbacks run in `setEntities` (and during codegen for `inventory`), not
+when Siri asks, so publish the entity again when its content changes. `url` must be absolute.
+Return `undefined` to leave one out for a record.
 
 ### Tag a view
 

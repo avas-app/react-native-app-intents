@@ -55,6 +55,19 @@ test("runCli loads config and writes generated outputs", async () => {
     assert.equal(exitCode, 0);
     assert.equal(messages[0], "Wrote 1 generated artifact.");
     assert.match(generatedTypes, /GeneratedAppIntentMap/);
+
+    const errors: string[] = [];
+    const io = {
+      stdout: () => {},
+      stderr: (message: string) => errors.push(message),
+      cwd: () => cwd,
+    };
+
+    assert.equal(await runCli(["generate", "--check"], io), 0, "finds the .mjs config by default");
+
+    await rm(configPath);
+    assert.equal(await runCli(["generate"], io), 1);
+    assert.match(errors[0] ?? "", /Could not find an app intents config/);
   } finally {
     await rm(cwd, { force: true, recursive: true });
   }
