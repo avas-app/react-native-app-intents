@@ -172,7 +172,7 @@ test("runtime + spotlight entities generate store-backed queries, IndexedEntity 
   assert.match(swift, /var target: OrderAppEntity/);
   assert.match(
     swift,
-    /if !visible\.isEmpty \{\n      try await index\.indexAppEntities\(visible\.map \{ OrderAppEntity\(id: \$0\.id\) \}, priority: 0\)/,
+    /if !visible\.isEmpty \{\n      try ensureCurrent\(\)\n      try await index\.indexAppEntities\(visible\.map \{ OrderAppEntity\(id: \$0\.id\) \}, priority: 0\)/,
   );
   assert.doesNotMatch(swift, /let changed = visible/);
   assert.match(
@@ -200,6 +200,8 @@ test("runtime + spotlight entities generate store-backed queries, IndexedEntity 
   assert.match(swift, /actor ReactNativeAppIntentsSyncGate/);
   assert.match(swift, /fileprivate static func syncCatalog[\s\S]*?await syncGate\.acquire\(\)/);
   assert.match(swift, /final class ReactNativeAppIntentsCatalogCache/);
+  assert.match(swift, /withReactNativeAppIntentsTimeout\(seconds: 30\)/);
+  assert.match(swift, /ReactNativeAppIntentsSyncState\.isCurrent\(generation\)/);
   assert.match(swift, /cached\.json == json/);
   assert.match(
     swift,

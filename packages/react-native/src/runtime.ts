@@ -53,6 +53,8 @@ export interface CreateAppIntentsRuntimeOptions<TIntents extends IntentTuple> {
   intents: TIntents;
   linking?: LinkingAdapter;
   nativeModule?: AppIntentsNativeModule;
+  /** How long `setEntities` waits for native to finish before it rejects and frees the queue. Defaults to 90000; `0` or `Infinity` turns the timeout off. */
+  catalogSyncTimeoutMs?: number;
   /**
    * Locale used to resolve localized titles for donations and dynamic shortcuts.
    *
@@ -1058,6 +1060,8 @@ export function createAppIntentsRuntime<const TIntents extends IntentTuple>(
     return stored ?? seedCatalog(entity);
   }
 
+  const catalogSyncTimeoutMs = options.catalogSyncTimeoutMs ?? 90_000;
+
   function queueCatalogWork<T>(entityId: string, work: () => Promise<T>): Promise<T> {
     const run = (catalogQueues.get(entityId) ?? Promise.resolve()).then(work, work);
     catalogQueues.set(
@@ -1231,7 +1235,34 @@ export function createAppIntentsRuntime<const TIntents extends IntentTuple>(
           return;
         }
 
-        await nativeModule.setEntityCatalog?.(entity.id, json);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const write = nativeModule.setEntityCatalog?.(entity.id, json);
+
+        try {
+          if (catalogSyncTimeoutMs > 0 && Number.isFinite(catalogSyncTimeoutMs)) {
+            const timeout = new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () =>
+                  reject(
+                    new Error(
+                      `setEntities(${entity.id}): native did not finish within ${catalogSyncTimeoutMs}ms`,
+                    ),
+                  ),
+                Math.min(catalogSyncTimeoutMs, 2_147_483_647),
+              );
+            });
+            await Promise.race([write, timeout]);
+          } else {
+            await write;
+          }
+        } catch (error) {
+          // Native may have stored the catalog without finishing the sync; read it back next time.
+          publishedCatalogs.delete(entity.id);
+          throw error;
+        } finally {
+          clearTimeout(timer);
+        }
+
         publishedCatalogs.set(entity.id, next);
       });
     },

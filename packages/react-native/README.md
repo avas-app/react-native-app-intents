@@ -260,6 +260,9 @@ is not indexed until the first `setEntities` or `reindexEntities`.
 The catalog is stored natively on the device (`UserDefaults` on iOS, shared
 preferences on Android), so keep it to the rows Siri and agents need. Clear it
 on logout with `setEntities(order, [])`.
+If native does not finish a sync in time (`catalogSyncTimeoutMs` on
+`createAppIntentsRuntime`, 90 s by default), `setEntities` rejects so the next call
+can go through; the stored catalog is already updated by then.
 
 ## Spotlight
 

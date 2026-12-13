@@ -716,6 +716,76 @@ struct GeneratedAppShortcuts: AppShortcutsProvider {
   }
 }
 
+private struct ReactNativeAppIntentsSyncTimeout: LocalizedError {
+  var errorDescription: String? { "The catalog sync did not finish in time." }
+}
+
+private enum ReactNativeAppIntentsSyncState {
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var latest = 0
+  nonisolated(unsafe) private static var needsRebuild: Set<String> = []
+
+  static func begin() -> Int {
+    lock.lock(); defer { lock.unlock() }
+    latest += 1
+    return latest
+  }
+
+  static func isCurrent(_ generation: Int) -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    return generation == latest
+  }
+
+  // An entity id, or "*" when an all-entity sync timed out.
+  static func markNeedsRebuild(_ entityId: String?) {
+    lock.lock(); defer { lock.unlock() }
+    needsRebuild.insert(entityId ?? "*")
+  }
+
+  static func takeRebuild(_ entityId: String, all: Bool) -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    let value = needsRebuild.contains(entityId) || needsRebuild.contains("*")
+    needsRebuild.remove(entityId)
+
+    if all { needsRebuild.remove("*") }
+
+    return value
+  }
+}
+
+// Runs `work` unstructured so a call that never returns cannot block the timeout; its late result is ignored.
+private func withReactNativeAppIntentsTimeout(seconds: Double, _ work: @escaping @Sendable () async throws -> Void) async throws {
+  try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+    let once = ReactNativeAppIntentsOnce()
+
+    Task {
+      do {
+        try await work()
+        if once.claim() { continuation.resume() }
+      } catch {
+        if once.claim() { continuation.resume(throwing: error) }
+      }
+    }
+
+    Task {
+      try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+      if once.claim() { continuation.resume(throwing: ReactNativeAppIntentsSyncTimeout()) }
+    }
+  }
+}
+
+private final class ReactNativeAppIntentsOnce: @unchecked Sendable {
+  private let lock = NSLock()
+  private var claimed = false
+
+  func claim() -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    if claimed { return false }
+    claimed = true
+    return true
+  }
+}
+
 private actor ReactNativeAppIntentsSyncGate {
   private var busy = false
   private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -783,16 +853,25 @@ final class ReactNativeAppIntentsGeneratedBridge: NSObject {
   fileprivate static func syncCatalog(entityId: String?, rebuild: Bool) async throws {
     await syncGate.acquire()
 
+    // A timed-out sync may have left Spotlight half-updated, so the next one for that entity rebuilds.
+    let generation = ReactNativeAppIntentsSyncState.begin()
+
     do {
-      try await syncCatalogUnlocked(entityId: entityId, rebuild: rebuild)
+      try await withReactNativeAppIntentsTimeout(seconds: 30) {
+        try await syncCatalogUnlocked(entityId: entityId, rebuild: rebuild, generation: generation)
+      }
       await syncGate.release()
     } catch {
+      if error is ReactNativeAppIntentsSyncTimeout {
+        ReactNativeAppIntentsSyncState.markNeedsRebuild(entityId)
+      }
+
       await syncGate.release()
       throw error
     }
   }
 
-  private static func syncCatalogUnlocked(entityId: String?, rebuild: Bool) async throws {
+  private static func syncCatalogUnlocked(entityId: String?, rebuild: Bool, generation: Int) async throws {
     if #available(iOS 16.0, *) {
       GeneratedAppShortcuts.updateAppShortcutParameters()
     }
